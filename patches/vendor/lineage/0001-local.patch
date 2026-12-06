@@ -1,0 +1,64 @@
+diff --git a/config/version.mk b/config/version.mk
+index bc3fc56..d0e62fd 100644
+--- a/config/version.mk
++++ b/config/version.mk
+@@ -2,9 +2,9 @@ PRODUCT_VERSION_MAJOR = 24
+ PRODUCT_VERSION_MINOR = 0
+ 
+ ifeq ($(LINEAGE_VERSION_APPEND_TIME_OF_DAY),true)
+-    LINEAGE_BUILD_DATE := $(shell date -u +%Y%m%d_%H%M%S)
++    LINEAGE_BUILD_DATE := $(shell TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)
+ else
+-    LINEAGE_BUILD_DATE := $(shell date -u +%Y%m%d)
++    LINEAGE_BUILD_DATE := $(shell TZ=Asia/Shanghai date +%Y%m%d)
+ endif
+ 
+ # Set LINEAGE_BUILDTYPE from the env RELEASE_TYPE, for jenkins compat
+diff --git a/release/aconfig/cp2a/com.android.systemui/dual_shade_flag_values.textproto b/release/aconfig/cp2a/com.android.systemui/dual_shade_flag_values.textproto
+new file mode 100755
+index 0000000..e03012f
+--- /dev/null
++++ b/release/aconfig/cp2a/com.android.systemui/dual_shade_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.systemui"
++  name: "dual_shade"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/release/aconfig/cp2a/com.android.systemui/scene_container_flag_values.textproto b/release/aconfig/cp2a/com.android.systemui/scene_container_flag_values.textproto
+new file mode 100755
+index 0000000..3e2fe15
+--- /dev/null
++++ b/release/aconfig/cp2a/com.android.systemui/scene_container_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.systemui"
++  name: "scene_container"
++  state: ENABLED
++  permission: READ_ONLY
++}
+diff --git a/release/aconfig/cp2a/com.android.wm.shell/Android.bp b/release/aconfig/cp2a/com.android.wm.shell/Android.bp
+new file mode 100644
+index 0000000..70afbab
+--- /dev/null
++++ b/release/aconfig/cp2a/com.android.wm.shell/Android.bp
+@@ -0,0 +1,6 @@
++// TB323FU integration candidate: retain app bubbles alongside desktop windowing.
++aconfig_values {
++    name: "aconfig-values-lineage-cp2a-com.android.wm.shell-all",
++    package: "com.android.wm.shell",
++    srcs: ["*_flag_values.textproto"],
++}
+diff --git a/release/aconfig/cp2a/com.android.wm.shell/disable_bubble_anything_desktop_windowing_flag_values.textproto b/release/aconfig/cp2a/com.android.wm.shell/disable_bubble_anything_desktop_windowing_flag_values.textproto
+new file mode 100644
+index 0000000..98fecbd
+--- /dev/null
++++ b/release/aconfig/cp2a/com.android.wm.shell/disable_bubble_anything_desktop_windowing_flag_values.textproto
+@@ -0,0 +1,6 @@
++flag_value {
++  package: "com.android.wm.shell"
++  name: "disable_bubble_anything_desktop_windowing"
++  state: DISABLED
++  permission: READ_ONLY
++}

@@ -1,0 +1,297 @@
+diff --git a/res/values/arrays.xml b/res/values/arrays.xml
+index e41bcd3..db0fdcc 100644
+--- a/res/values/arrays.xml
++++ b/res/values/arrays.xml
+@@ -509,4 +509,24 @@
+         <item>1</item>
+         <item>0</item>
+     </string-array>
++
++    <!-- TB323FU device tuning -->
++    <string-array name="tb323fu_cpu_profile_entries" translatable="false">
++        <item>日用（完全出厂，不干预）</item>
++        <item>省电（不超过甜点频率）</item>
++        <item>性能（甜点起步，可到满血）</item>
++    </string-array>
++    <string-array name="tb323fu_cpu_profile_values" translatable="false">
++        <item>daily</item>
++        <item>powersave</item>
++        <item>perf</item>
++    </string-array>
++    <string-array name="tb323fu_thermal_level_entries" translatable="false">
++        <item>原厂（43/45℃ 降档）</item>
++        <item>提高（52℃ 才降档）</item>
++    </string-array>
++    <string-array name="tb323fu_thermal_level_values" translatable="false">
++        <item>stock</item>
++        <item>high</item>
++    </string-array>
+ </resources>
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 92ae00d..6d0ae82 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -692,4 +692,14 @@
+     <string name="sms_security_check_limit_summary">Apps can send %s messages in 1 minute before requiring confirmation</string>
+     <string name="sms_security_check_limit_summary_none">Apps are not allowed to send any messages without confirmation</string>
+     <string name="sms_security_check_limit_always_confirm">Always confirm</string>
++
++    <!-- TB323FU device tuning -->
++    <string name="tb323fu_tuning_title">设备能效</string>
++    <string name="tb323fu_cpu_category_title">CPU 档位</string>
++    <string name="tb323fu_cpu_profile_title">CPU 档位</string>
++    <string name="tb323fu_cpu_profile_summary">控制 CPU 频率下限与上限</string>
++    <string name="tb323fu_thermal_category_title">温控</string>
++    <string name="tb323fu_thermal_level_title">温控档位</string>
++    <string name="tb323fu_thermal_level_summary">原厂阈值或提高阈值</string>
++    <string name="tb323fu_current_state_title">当前状态</string>
+ </resources>
+diff --git a/res/xml/device_tuning.xml b/res/xml/device_tuning.xml
+new file mode 100755
+index 0000000..8623a58
+--- /dev/null
++++ b/res/xml/device_tuning.xml
+@@ -0,0 +1,38 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     TB323FU device tuning
++     SPDX-License-Identifier: Apache-2.0
++-->
++<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
++    android:key="tb323fu_device_tuning"
++    android:title="@string/tb323fu_tuning_title">
++
++    <PreferenceCategory
++        android:key="tb323fu_cpu_category"
++        android:title="@string/tb323fu_cpu_category_title">
++
++        <ListPreference
++            android:key="tb323fu_cpu_profile"
++            android:title="@string/tb323fu_cpu_profile_title"
++            android:entries="@array/tb323fu_cpu_profile_entries"
++            android:entryValues="@array/tb323fu_cpu_profile_values"
++            android:persistent="false" />
++    </PreferenceCategory>
++
++    <PreferenceCategory
++        android:key="tb323fu_thermal_category"
++        android:title="@string/tb323fu_thermal_category_title">
++
++        <ListPreference
++            android:key="tb323fu_thermal_level"
++            android:title="@string/tb323fu_thermal_level_title"
++            android:entries="@array/tb323fu_thermal_level_entries"
++            android:entryValues="@array/tb323fu_thermal_level_values"
++            android:persistent="false" />
++    </PreferenceCategory>
++
++    <Preference
++        android:key="tb323fu_current_state"
++        android:title="@string/tb323fu_current_state_title" />
++
++</PreferenceScreen>
+diff --git a/res/xml/parts_catalog.xml b/res/xml/parts_catalog.xml
+index 8906d2f..b400387 100644
+--- a/res/xml/parts_catalog.xml
++++ b/res/xml/parts_catalog.xml
+@@ -100,4 +100,10 @@
+           android:title="@string/live_display_color_profile_title"
+           android:fragment="org.lineageos.lineageparts.livedisplay.ColorProfileFragment"
+           lineage:xmlRes="@xml/color_profile_settings" />
++
++    <part android:key="device_tuning"
++          android:title="@string/tb323fu_tuning_title"
++          android:summary="@string/tb323fu_cpu_profile_summary"
++          android:fragment="org.lineageos.lineageparts.hardware.DeviceTuningSettings"
++          lineage:xmlRes="@xml/device_tuning" />
+ </parts-catalog>
+diff --git a/src/org/lineageos/lineageparts/hardware/DeviceTuningSettings.java b/src/org/lineageos/lineageparts/hardware/DeviceTuningSettings.java
+new file mode 100755
+index 0000000..f911e68
+--- /dev/null
++++ b/src/org/lineageos/lineageparts/hardware/DeviceTuningSettings.java
+@@ -0,0 +1,184 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++package org.lineageos.lineageparts.hardware;
++
++import android.os.Handler;
++import android.os.Looper;
++import android.os.Bundle;
++import android.os.SystemProperties;
++import android.provider.Settings;
++import android.text.TextUtils;
++import android.util.Log;
++
++import androidx.preference.ListPreference;
++import androidx.preference.Preference;
++
++import org.lineageos.lineageparts.R;
++import org.lineageos.lineageparts.SettingsPreferenceFragment;
++
++import java.io.BufferedReader;
++import java.io.FileReader;
++import java.io.IOException;
++
++/**
++ * TB323FU device tuning: CPU profile + thermal level.
++ *
++ * 说明：本页只负责保存用户选择并显示当前生效值。真正写频率的是 ROM 内置的
++ * tb323fu-tuner 服务（随系统启动，不需要 Magisk 模块）。
++ */
++public class DeviceTuningSettings extends SettingsPreferenceFragment implements
++        Preference.OnPreferenceChangeListener {
++
++    private static final String TAG = "DeviceTuningSettings";
++
++    public static final String KEY_PROFILE = "tb323fu_cpu_profile";
++    public static final String KEY_THERMAL = "tb323fu_thermal_level";
++    private static final String KEY_STATE = "tb323fu_current_state";
++    private static final String KEY_GPU = "tb323fu_gpu_state";
++
++    public static final String SETTING_PROFILE = "sm8850_tune_profile";
++    public static final String SETTING_THERMAL = "sm8850_tune_therm";
++
++    public static final String PROFILE_DAILY = "daily";
++    public static final String PROFILE_POWERSAVE = "powersave";
++    public static final String PROFILE_PERF = "perf";
++
++    public static final String THERMAL_STOCK = "stock";
++    public static final String THERMAL_HIGH = "high";
++
++    private static final String POL0_MAX =
++            "/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq";
++    private static final String POL0_MIN =
++            "/sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq";
++    private static final String POL6_MAX =
++            "/sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq";
++    private static final String POL6_MIN =
++            "/sys/devices/system/cpu/cpufreq/policy6/scaling_min_freq";
++
++    private ListPreference mProfile;
++    private ListPreference mThermal;
++    private Preference mState;
++
++    @Override
++    public void onActivityCreated(Bundle savedInstanceState) {
++        super.onActivityCreated(savedInstanceState);
++
++        addPreferencesFromResource(R.xml.device_tuning);
++
++        mProfile = (ListPreference) findPreference(KEY_PROFILE);
++        mThermal = (ListPreference) findPreference(KEY_THERMAL);
++        mState = findPreference(KEY_STATE);
++
++        if (mProfile != null) {
++            mProfile.setOnPreferenceChangeListener(this);
++            mProfile.setValue(currentProfile());
++            mProfile.setSummary(mProfile.getEntry());
++        }
++        if (mThermal != null) {
++            mThermal.setOnPreferenceChangeListener(this);
++            mThermal.setValue(currentThermal());
++            mThermal.setSummary(mThermal.getEntry());
++        }
++        updateState();
++    }
++
++    private String currentProfile() {
++        String v = Settings.Global.getString(getContentResolver(), SETTING_PROFILE);
++        return TextUtils.isEmpty(v) ? PROFILE_DAILY : v;
++    }
++
++    private String currentThermal() {
++        String v = Settings.Global.getString(getContentResolver(), SETTING_THERMAL);
++        return TextUtils.isEmpty(v) ? THERMAL_STOCK : v;
++    }
++
++    private static String readFreq(String path) {
++        try (BufferedReader r = new BufferedReader(new FileReader(path))) {
++            String line = r.readLine();
++            if (TextUtils.isEmpty(line)) return null;
++            long hz = Long.parseLong(line.trim());
++            return String.format("%.2f", hz / 1_000_000.0);
++        } catch (IOException | NumberFormatException e) {
++            return null;
++        }
++    }
++
++    private String profileLabel(String v) {
++        return TextUtils.equals(v, PROFILE_POWERSAVE) ? "省电"
++                : TextUtils.equals(v, PROFILE_PERF) ? "性能" : "日用";
++    }
++
++    /** 立即刷新一次；再等 1.8s 刷一次，让 daemon 把值真正写进 sysfs 后的读数可见。 */
++    private void updateState() {
++        refreshState();
++        if (mRefresh != null) {
++            mRefresh.removeCallbacksAndMessages(null);
++            mRefresh.postDelayed(this::refreshState, 1800L);
++        }
++    }
++
++    private final Handler mRefresh = new Handler(Looper.getMainLooper());
++
++    private void refreshState() {
++        if (mState == null) return;
++        String prof = currentProfile();
++        String therm = currentThermal();
++
++        // 目标值（按档位定义，避免瞬时温控夹持把读数显示成误导性的数字）
++        String tMax0, tMax6, tMin0;
++        switch (prof) {
++            case PROFILE_POWERSAVE:
++                tMin0 = "0.38"; tMax0 = "2.00"; tMax6 = "2.11";
++                break;
++            case PROFILE_PERF:
++                tMin0 = "2.00"; tMax0 = "3.63"; tMax6 = "4.61";
++                break;
++            default:
++                tMin0 = "0.38"; tMax0 = "3.63"; tMax6 = "4.61";
++                break;
++        }
++
++        StringBuilder sb = new StringBuilder();
++        sb.append("档位：").append(profileLabel(prof))
++          .append("　温控：").append(
++                  TextUtils.equals(therm, THERMAL_HIGH) ? "提高（52℃ 起降档）" : "原厂（43/45℃ 降档）");
++        sb.append("\n地板 ").append(tMin0).append(" GHz，上限 ")
++          .append(tMax0).append(" / ").append(tMax6).append(" GHz");
++
++        // 实测值：与目标不一致时（温控正在降档）补一行说明
++        String aMax0 = readFreq(POL0_MAX);
++        String aMax6 = readFreq(POL6_MAX);
++        if (aMax0 != null && aMax6 != null
++                && !(aMax0.equals(tMax0) && aMax6.equals(tMax6))) {
++            sb.append("\n实测上限 ").append(aMax0).append(" / ").append(aMax6).append(" GHz（温控降档中）");
++        }
++
++        mState.setSummary(sb.toString());
++    }
++
++    @Override
++    public boolean onPreferenceChange(Preference preference, Object newValue) {
++        String value = String.valueOf(newValue);
++        if (KEY_PROFILE.equals(preference.getKey())) {
++            Settings.Global.putString(getContentResolver(), SETTING_PROFILE, value);
++            ListPreference lp = (ListPreference) preference;
++            lp.setValue(value);
++            lp.setSummary(lp.getEntry());
++        } else if (KEY_THERMAL.equals(preference.getKey())) {
++            Settings.Global.putString(getContentResolver(), SETTING_THERMAL, value);
++            ListPreference lp = (ListPreference) preference;
++            lp.setValue(value);
++            lp.setSummary(lp.getEntry());
++        }
++        updateState();
++        return true;
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        updateState();
++    }
++}

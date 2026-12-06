@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  把设备树登记进 local_manifest，避免每次手工 clone。
+  用法: cp this file to <tree>/.repo/local_manifests/tb323fu.xml && repo sync -c
+  注意:
+    * vendor/lenovo/TB323FU 不在 manifest 里 —— 它由 scripts/20-extract-blobs.sh 从
+      你自己的原厂固件生成（本仓库不分发厂商 blob）。
+    * patches/ 由 scripts/10-apply-patches.sh 应用，不是 repo 项目。
+-->
+<manifest>
+  <project path="device/lenovo/TB323FU"
+           name="UGY1412/android_device_lenovo_TB323FU"
+           remote="github"
+           revision="main" />
+</manifest>

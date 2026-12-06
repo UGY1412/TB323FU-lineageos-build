@@ -1,0 +1,2079 @@
+diff --git a/quickstep/res/values/config.xml b/quickstep/res/values/config.xml
+index fcad7e1..1786c5e 100644
+--- a/quickstep/res/values/config.xml
++++ b/quickstep/res/values/config.xml
+@@ -30,6 +30,10 @@
+ 
+     <string name="wellbeing_provider_pkg" translatable="false"/>
+ 
++    <!-- TB323FU 2026-11-22: 由另一会话(anim22 P1)改为 12dp；本会话构建期间恢复为 30dp，
++     原因：镜像须与真机已验证配置一致（30dp@440dpi≈83px 是动画修复 PASS 时的取值），
++     12dp 未做真机验收。原改动备份 config.xml.bak-anim22-12dp，验收后可重新应用。 -->
++    <!-- TB323FU 2026-11-22: 统一为 30dp（真机已验证值，与 overlay letterbox 半径一致）。12dp 变体未真机验证；备份 /root/tb323fu-backups/config.xml.bak-anim22-12dp -->
+     <dimen name="max_depth_blur_radius_enhanced">30dp</dimen>
+ 
+     <!-- Accessibility actions -->
+diff --git a/quickstep/res/values/dimens.xml b/quickstep/res/values/dimens.xml
+index 1475987..3012d03 100644
+--- a/quickstep/res/values/dimens.xml
++++ b/quickstep/res/values/dimens.xml
+@@ -18,7 +18,11 @@
+     <!-- For screens without rounded corners -->
+     <dimen name="task_corner_radius_small">2dp</dimen>
+     <!-- For Launchers that want to override the default dialog corner radius -->
+-    <dimen name="task_corner_radius_override">-1dp</dimen>
++    <!-- TB323FU 2026-11-17 (user item 4): unify the task-card corner radius with the
++         device screen corner (rounded_corner_radius = 20dp = 55px in the device overlay).
++         AOSP falls back to dialogCornerRadius (26dp) here, which made the app window's
++         20dp corner visibly morph into the card's 26dp corner during the recents swipe. -->
++    <dimen name="task_corner_radius_override">20dp</dimen>
+ 
+     <!--  Task Menu View  -->
+     <dimen name="task_menu_corner_radius">26dp</dimen>
+@@ -647,7 +651,10 @@
+         The corner radius of freeform tasks in desktop windowing.
+         The value should match the corresponding resource in the WindowManager Shell:
+         frameworks/base/libs/WindowManager/Shell/shared/res/values/dimen.xml.
++        TB323FU R-corner phase 2 (2026-11-14): the Shell value is 20dp (55px @440dpi); this
++        Launcher copy is still 16dp (44px), so desktop freeform launch/minimize animations
++        clip the task leash with a smaller corner and visibly snap at animation end.
+     -->
+-    <dimen name="desktop_windowing_freeform_task_rounded_corner_radius">16dp</dimen>
++    <dimen name="desktop_windowing_freeform_task_rounded_corner_radius">20px</dimen>
+ 
+ </resources>
+diff --git a/quickstep/src/com/android/launcher3/QuickstepTransitionManager.java b/quickstep/src/com/android/launcher3/QuickstepTransitionManager.java
+index 4fe7c2c..c2e09f5 100644
+--- a/quickstep/src/com/android/launcher3/QuickstepTransitionManager.java
++++ b/quickstep/src/com/android/launcher3/QuickstepTransitionManager.java
+@@ -93,6 +93,7 @@ import android.os.SystemProperties;
+ import android.os.UserHandle;
+ import android.provider.Settings;
+ import android.util.FloatProperty;
++import android.util.DisplayMetrics;
+ import android.util.Log;
+ import android.util.Pair;
+ import android.util.Size;
+@@ -224,13 +225,13 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
+     public static final int SPLIT_DIVIDER_ANIM_DURATION = 100;
+ 
+     public static final int CONTENT_ALPHA_DURATION = 217;
+-    public static final int TRANSIENT_TASKBAR_TRANSITION_DURATION = 417;
++    public static final int TRANSIENT_TASKBAR_TRANSITION_DURATION = 250;
+     public static final int PINNED_TASKBAR_TRANSITION_DURATION = 600;
+     public static final int TASKBAR_TO_APP_DURATION = 600;
+     // TODO(b/236145847): Tune TASKBAR_TO_HOME_DURATION to 383 after conflict with unlock animation
+     // is solved.
+     private static final int TASKBAR_TO_HOME_DURATION_FAST = 300;
+-    private static final int TASKBAR_TO_HOME_DURATION_SLOW = 1000;
++    private static final int TASKBAR_TO_HOME_DURATION_SLOW = 350;
+     protected static final int CONTENT_SCALE_DURATION = 350;
+ 
+     // Cross-fade duration between App Widget and App when launching from widget.
+@@ -917,7 +918,15 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
+         Point tmpPos = new Point();
+ 
+         final SurfaceControl scrimLayer = addScrimLayer(surfaceApplier, openingSurfaces);
+-        final float scrimAlpha = getScrimAlpha();
++        // TB323FU-LB-LAUNCH (2026-12-02): for a letterboxed target the launch scrim's dark
++        // component cannot survive the end of the animation - the app window only covers its
++        // centred bounds, so the scrim is still exposed on the side bands and its single-frame
++        // `resetScrim()` removal dropped the bands by +54% brightness (two stacked 0.35 scrims).
++        // Keep the scrim's BLUR (so the desktop icons are defocused during launch exactly like a
++        // normal app) but collapse its dark component to a token value; the persistent letterbox
++        // backdrop already carries the 0.35 scrim, so total darkness stays constant and the
++        // hand-over at animation end no longer changes brightness.
++        final float scrimAlpha = isLetterboxedTarget(windowTargetBounds) ? 0.02f : getScrimAlpha();
+ 
+         AnimatorSet animatorSet = new AnimatorSet();
+         ValueAnimator appAnimator = ValueAnimator.ofFloat(0, 1);
+@@ -1205,7 +1214,15 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
+ 
+         AnimatedSurface navBarSurface = openingSurfaces.getNavBarAnimatedSurface();
+         final SurfaceControl scrimLayer = addScrimLayer(surfaceApplier, openingSurfaces);
+-        final float scrimAlpha = getScrimAlpha();
++        // TB323FU-LB-LAUNCH (2026-12-02): for a letterboxed target the launch scrim's dark
++        // component cannot survive the end of the animation - the app window only covers its
++        // centred bounds, so the scrim is still exposed on the side bands and its single-frame
++        // `resetScrim()` removal dropped the bands by +54% brightness (two stacked 0.35 scrims).
++        // Keep the scrim's BLUR (so the desktop icons are defocused during launch exactly like a
++        // normal app) but collapse its dark component to a token value; the persistent letterbox
++        // backdrop already carries the 0.35 scrim, so total darkness stays constant and the
++        // hand-over at animation end no longer changes brightness.
++        final float scrimAlpha = isLetterboxedTarget(windowTargetBounds) ? 0.02f : getScrimAlpha();
+ 
+         AnimatorSet animatorSet = new AnimatorSet();
+         ValueAnimator appAnimator = ValueAnimator.ofFloat(0, 1);
+@@ -1317,6 +1334,21 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
+         return animatorSet;
+     }
+ 
++    /**
++     * TB323FU-LB-LAUNCH: true when the launching window will not fill the display, i.e. a
++     * letterboxed / fixed-aspect app. Compared on the long/short edge pair so it is rotation
++     * agnostic (the panel reports portrait metrics while the UI runs landscape).
++     */
++    private boolean isLetterboxedTarget(Rect windowTargetBounds) {
++        if (windowTargetBounds == null || windowTargetBounds.isEmpty()) return false;
++        DisplayMetrics dm = mLauncher.getResources().getDisplayMetrics();
++        int displayLong = Math.max(dm.widthPixels, dm.heightPixels);
++        int displayShort = Math.min(dm.widthPixels, dm.heightPixels);
++        int targetLong = Math.max(windowTargetBounds.width(), windowTargetBounds.height());
++        int targetShort = Math.min(windowTargetBounds.width(), windowTargetBounds.height());
++        return targetLong < displayLong || targetShort < displayShort;
++    }
++
+     private SurfaceControl addScrimLayer(SurfaceTransactionApplier applier,
+             AnimatedSurfaces surfaces) {
+         if (!mIsAppLaunchBlurEnabled) {
+@@ -1362,7 +1394,10 @@ public class QuickstepTransitionManager implements OnDeviceProfileChangeListener
+     }
+ 
+     private float getScrimAlpha() {
+-        return Utilities.isDarkTheme(mLauncher) ? MAX_SCRIM_ALPHA_DARK : MAX_SCRIM_ALPHA_LIGHT;
++        // TB323FU uifix2: match config_letterboxBackgroundWallaperDarkScrimAlpha=0.35 so the
++        // handoff from the Launcher launch blur to the WM wallpaper backdrop does not change
++        // brightness (the 'blur flashes / colour differs' complaint).
++        return 0.35f;
+     }
+ 
+     private void resetScrim(SurfaceTransactionApplier applier, SurfaceControl scrimLayer) {
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarBackgroundRenderer.kt b/quickstep/src/com/android/launcher3/taskbar/TaskbarBackgroundRenderer.kt
+index 6c12159..b44ef45 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarBackgroundRenderer.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarBackgroundRenderer.kt
+@@ -23,7 +23,6 @@ import android.graphics.Paint
+ import android.graphics.Path
+ import android.graphics.RectF
+ import com.android.app.animation.Interpolators
+-import com.android.launcher3.Flags
+ import com.android.launcher3.R
+ import com.android.launcher3.Utilities
+ import com.android.launcher3.Utilities.mapRange
+@@ -32,7 +31,7 @@ import com.android.launcher3.icons.GraphicsUtils.setColorAlphaBound
+ import com.android.launcher3.taskbar.TaskbarManagerImpl.NAVIGATION_BAR_HINT_URI
+ import com.android.launcher3.taskbar.TaskbarPinningController.Companion.PINNING_PERSISTENT
+ import com.android.launcher3.taskbar.TaskbarPinningController.Companion.PINNING_TRANSIENT
+-import com.android.launcher3.taskbar.Utilities.getShapedTaskbarRadius
++import com.android.systemui.shared.system.QuickStepContract
+ import com.android.launcher3.util.SettingsCache
+ import kotlin.math.min
+ 
+@@ -226,12 +225,16 @@ class TaskbarBackgroundRenderer(private val context: TaskbarActivityContext) {
+ 
+         val newWidth = mapRange(progress, backgroundWidthWhileAnimating, fullWidth.toFloat())
+         val halfWidthDelta = (fullWidth - newWidth) / 2f
++        // TB323FU 2026-11-24 (uifix6h): 用户反馈「上滑呼出的 Dock R 角没修好」。
++        // 根因：瞬态 Dock 的圆角原本取 QuickStepContract.getWindowCornerRadius(context)，
++        // 那是**物理屏幕圆角**（本项目统一为 20px），所以改 persistent_taskbar_corner_radius
++        // (20dp=55px) 对瞬态 Dock 完全无效。这里改用 Dock 自己的 fullCornerRadius，
++        // 并保留 newBackgroundHeight/2 的高度夹取（保证仍是合法圆角矩形/胶囊）。
+         val radius =
+-            if (Flags.enableLauncherIconShapes()) {
+-                getShapedTaskbarRadius(context)
+-            } else {
+-                newBackgroundHeight / 2f
+-            }
++            min(
++                fullCornerRadius,
++                newBackgroundHeight / 2f,
++            )
+         val bottomMarginProgress = bottomMargin * ((1f - progress) / 2f)
+ 
+         // Aligns the bottom with the bottom of the stashed handle.
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarLauncherStateController.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarLauncherStateController.java
+index 2ae7ea7..478b3c6 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarLauncherStateController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarLauncherStateController.java
+@@ -1279,6 +1279,12 @@ public class TaskbarLauncherStateController {
+          */
+         private void endGestureStateOverride(boolean finishedToApp, boolean canceled) {
+             mCallbacks.removeListener(this);
++            // A finish/cancel callback may already be queued on the taskbar executor when
++            // createAnimToLauncher ends this listener and installs the next one. Do not let
++            // that old callback clear the new listener or change its gesture state.
++            if (mIsDestroyed || mTaskBarRecentsAnimationListener != this) {
++                return;
++            }
+             mTaskBarRecentsAnimationListener = null;
+             RecentsViewInteractor recentsView =
+                     mControllers.uiController.getRecentsViewInteractor();
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
+index d407b0b..a991c6b 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarManagerImpl.java
+@@ -43,6 +43,7 @@ import android.content.Context;
+ import android.content.IIntentReceiver;
+ import android.content.IIntentSender;
+ import android.content.Intent;
++import android.database.ContentObserver;
+ import android.hardware.display.DisplayManager;
+ import android.net.Uri;
+ import android.os.Bundle;
+@@ -143,6 +144,51 @@ public class TaskbarManagerImpl {
+     public static final Uri ENABLE_TASKBAR_URI = LineageSettings.System.getUriFor(
+             LineageSettings.System.ENABLE_TASKBAR);
+ 
++    // TB323FU: user-selectable taskbar behavior, see LineageSettings.System.TASKBAR_MODE.
++    public static final int TASKBAR_MODE_AUTO = 0;
++    public static final int TASKBAR_MODE_PINNED = 1;
++    public static final int TASKBAR_MODE_HIDDEN = 2;
++    public static final Uri TASKBAR_MODE_URI = LineageSettings.System.getUriFor(
++            LineageSettings.System.TASKBAR_MODE);
++
++    // TB323FU UX batch-3: cache the user taskbar mode. TaskbarFeatureEvaluator#isPinned is read
++    // from several hot paths (taskbar init, icon spec evaluation, stash decisions) and every read
++    // used to do a cross-process SettingsProvider query; the ContentObserver keeps this fresh.
++    private static volatile int sUserTaskbarModeCache = Integer.MIN_VALUE;
++
++    /** Returns the user-selected taskbar behavior (TASKBAR_MODE_*). */
++    public static int getUserTaskbarMode(@NonNull Context context) {
++        final int cached = sUserTaskbarModeCache;
++        if (cached != Integer.MIN_VALUE) {
++            return cached;
++        }
++        final int mode = readUserTaskbarMode(context);
++        sUserTaskbarModeCache = mode;
++        return mode;
++    }
++
++    private static int readUserTaskbarMode(@NonNull Context context) {
++        try {
++            return LineageSettings.System.getInt(context.getContentResolver(),
++                    LineageSettings.System.TASKBAR_MODE, TASKBAR_MODE_AUTO);
++        } catch (SecurityException | IllegalArgumentException e) {
++            return TASKBAR_MODE_AUTO;
++        }
++    }
++
++    /** Effective persistent (pinned) taskbar state for a mode (desktop mode handled elsewhere). */
++    private static boolean isPinnedForMode(int mode, boolean launcherPrefPinned) {
++        switch (mode) {
++            case TASKBAR_MODE_PINNED:
++                return true;
++            case TASKBAR_MODE_HIDDEN:
++                return false;
++            case TASKBAR_MODE_AUTO:
++            default:
++                return launcherPrefPinned;
++        }
++    }
++
+     public static final Uri NAVIGATION_BAR_HINT_URI = LineageSettings.System.getUriFor(
+             LineageSettings.System.NAVIGATION_BAR_HINT);
+ 
+@@ -152,6 +198,9 @@ public class TaskbarManagerImpl {
+     private final PostUnlockObject<InvariantDeviceProfile> mUnlockedIDP;
+     private final ActivityManagerWrapper mActivityManagerWrapper;
+     private final DesktopState mDesktopState;
++    private final LauncherPrefs mLauncherPrefs;
++    /** Last user taskbar mode seen by the ContentObserver (skip redundant recreates). */
++    private int mLastUserTaskbarMode;
+ 
+     // TODO: Remove this during the connected displays lifecycle refactor.
+     private final PerDisplayTaskbarResource mPrimaryResource;
+@@ -300,6 +349,8 @@ public class TaskbarManagerImpl {
+             DesktopState desktopState) {
+         Preconditions.assertTaskbarUiThread();
+         mBaseContext = context;
++        mLauncherPrefs = launcherPrefs;
++        mLastUserTaskbarMode = getUserTaskbarMode(mBaseContext);
+         mPrimaryDisplayId = mBaseContext.getDisplayId();
+         mAllAppsActionManager = allAppsActionManager;
+         mNavCallbacks = navCallbacks;
+@@ -339,6 +390,24 @@ public class TaskbarManagerImpl {
+                 prefChangeListener,
+                 TASKBAR_PINNING, TASKBAR_PINNING_IN_DESKTOP_MODE));
+ 
++        // TB323FU: recreate the taskbar when the user-selected taskbar behavior changes so that
++        // TaskbarFeatureEvaluator#isPinned is re-evaluated with the new value. The recreate is
++        // skipped when the effective pinned state does not change (avoids a visible taskbar
++        // destroy/create flicker for visual no-ops).
++        ContentObserver taskbarModeObserver =
++                new ContentObserver(getTaskbarUiThread().getHandler()) {
++                    @Override
++                    public void onChange(boolean selfChange) {
++                        getTaskbarUiThread().execute(
++                                TaskbarManagerImpl.this::onUserTaskbarModeChanged);
++                    }
++                };
++        mBaseContext.getContentResolver().registerContentObserver(
++                TASKBAR_MODE_URI, false, taskbarModeObserver);
++        cleanupTasks.addCloseable(getTaskbarUiThread(),
++                () -> mBaseContext.getContentResolver().unregisterContentObserver(
++                        taskbarModeObserver));
++
+         desktopVisibilityController.registerDesktopVisibilityListener(mDesktopVisibilityListener);
+         cleanupTasks.addTask(getTaskbarUiThread(), () -> desktopVisibilityController
+                 .unregisterDesktopVisibilityListener(mDesktopVisibilityListener));
+@@ -360,7 +429,11 @@ public class TaskbarManagerImpl {
+ 
+         var enableNavbarHintSafeCloseable = settingsCache.getListenableRef(NAVIGATION_BAR_HINT_URI)
+                 .forEach(getTaskbarUiThread(),
+-                        v -> onTaskbarChanged(v, TaskbarActivityContext::isNavbarHintEnabled));
++                        // TB323FU UX fix: recreate the taskbar instead of restarting Launcher.
++                        // onTaskbarChanged() calls System.exit(0), so toggling this switch makes
++                        // the home screen flash/rebuild and drops all Launcher UI state. The
++                        // recreate path re-reads the hint in TaskbarActivityContext/TaskbarStashController.
++                        v -> onSettingChanged(v, TaskbarActivityContext::isNavbarHintEnabled));
+         cleanupTasks.addCloseable(getTaskbarUiThread(), enableNavbarHintSafeCloseable);
+ 
+         SimpleBroadcastReceiver shutdownReceiver = new SimpleBroadcastReceiver(
+@@ -488,6 +561,29 @@ public class TaskbarManagerImpl {
+         return mPrimaryDisplayUiControllerStream;
+     }
+ 
++    /**
++     * TB323FU UX batch-3: handle a changed Settings.Global taskbar mode. Recreating the taskbar
++     * window is only needed when the effective persistent state changes; e.g. AUTO while
++     * LauncherPrefs.TASKBAR_PINNING is already true is visually identical to PINNED, and AUTO with
++     * the pref false is identical to HIDDEN.
++     */
++    private void onUserTaskbarModeChanged() {
++        final int newMode = readUserTaskbarMode(mBaseContext);
++        sUserTaskbarModeCache = newMode;
++        final int oldMode = mLastUserTaskbarMode;
++        mLastUserTaskbarMode = newMode;
++        if (newMode == oldMode) {
++            return;
++        }
++        final boolean autoPinned = mLauncherPrefs.get(TASKBAR_PINNING);
++        if (isPinnedForMode(oldMode, autoPinned) == isPinnedForMode(newMode, autoPinned)) {
++            mPrimaryResource.debugMsg("taskbar mode " + oldMode + "->" + newMode
++                    + " keeps the same pinned state; skipping taskbar recreation");
++            return;
++        }
++        recreateTaskbars();
++    }
++
+     private Unit onSettingChanged(boolean newValue,
+             ToBooleanFunction<TaskbarActivityContext> oldValue) {
+         mPrimaryResource.debugMsg("Settings changed! Recreating Taskbar!");
+@@ -1150,13 +1246,17 @@ public class TaskbarManagerImpl {
+                     + "destroyTaskbarForDisplay");
+             resource.destroyTaskbarForDisplay();
+         } else {
+-            resource.debugMsg("onConfigurationChanged: isTaskbarEnabled()=True");
+-            // Re-initialize for screen size change? Should this be done
+-            // by looking at screen-size change flag in configDiff in the
+-            // block above?
+-            resource.debugMsg("onConfigurationChanged: call recreateTaskbars");
+-            recreateTaskbarForDisplay(resource, /* duration= */ 0,
+-                    "onConfigChanged, taskbarEnabled");
++            // TB323FU UX6: on rotation Android delivers BOTH a window config change (configDiff
++            // is empty for rotation, see the AOSP TODO that used to live here) and a display-info
++            // change ("onDisplayInfoChanged: Rotation changed"). Both paths used to call
++            // recreateTaskbarForDisplay(), destroying/recreating the taskbar windows ~30 ms apart
++            // (visible taskbar flash / icon reload twice per rotation, observed in the real
++            // user-session log at 18:41:19.176+18:41:19.208 and 18:41:22.262+18:41:22.293).
++            // The display-info listener recreates with the authoritative new DisplayInfo, so skip
++            // the redundant config-path recreate here. Non-display config changes (locale, font
++            // scale, density, theme, ...) still produce a non-empty configDiff and recreate below.
++            resource.debugMsg("onConfigurationChanged: configDiff empty & taskbar enabled - "
++                    + "deferring to display-info recreation to avoid a double recreate");
+         }
+ 
+         // reset taskbar was pinned value, so we don't automatically unstash taskbar upon
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarSpringOnStashController.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarSpringOnStashController.java
+index fa35a03..0b3b90c 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarSpringOnStashController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarSpringOnStashController.java
+@@ -79,8 +79,8 @@ public class TaskbarSpringOnStashController implements LoggableTaskbarController
+         return new SpringAnimationBuilder(mContext)
+                 .setStartValue(mTranslationForStash.value)
+                 .setEndValue(0)
+-                .setDampingRatio(SpringForce.DAMPING_RATIO_MEDIUM_BOUNCY)
+-                .setStiffness(SpringForce.STIFFNESS_LOW)
++                .setDampingRatio(SpringForce.DAMPING_RATIO_LOW_BOUNCY)
++                .setStiffness(SpringForce.STIFFNESS_MEDIUM)
+                 .setStartVelocity(mStartVelocityPxPerS)
+                 .build(mTranslationForStash, VALUE);
+     }
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java
+index 86df423..26e6834 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarStashController.java
+@@ -159,7 +159,7 @@ public class TaskbarStashController implements TaskbarControllers.LoggableTaskba
+      * Use {@link #getStashDuration()} to query duration.
+      */
+     @VisibleForTesting
+-    static final long TRANSIENT_TASKBAR_STASH_DURATION = 417;
++    static final long TRANSIENT_TASKBAR_STASH_DURATION = 250;
+ 
+     /**
+      * How long to stash/unstash when keyboard is appearing/disappearing.
+@@ -182,7 +182,7 @@ public class TaskbarStashController implements TaskbarControllers.LoggableTaskba
+     /**
+      * How long to delay the icon/stash handle alpha.
+      */
+-    public static final int TASKBAR_STASH_DURATION_WITHOUT_ICON_ALIGNMENT = 400;
++    public static final int TASKBAR_STASH_DURATION_WITHOUT_ICON_ALIGNMENT = 250;
+ 
+     /**
+      * How long take to icon alpha to change during stash animation.
+@@ -1585,6 +1585,9 @@ public class TaskbarStashController implements TaskbarControllers.LoggableTaskba
+             mAnimator.cancel();
+             mAnimator = null;
+         }
++        // Cancel after the animator: its onAnimationEnd callback can schedule a timeout
++        // while canceling an unstash animation.
++        cancelTimeoutIfExists();
+         mTaskbarSharedState.isTaskbarOnOverview = hasAnyFlag(FLAG_IN_OVERVIEW);
+         UI_HELPER_EXECUTOR.execute(
+                 () -> mAccessibilityManager.unregisterSystemAction(SYSTEM_ACTION_ID_TASKBAR));
+@@ -1625,7 +1628,8 @@ public class TaskbarStashController implements TaskbarControllers.LoggableTaskba
+      * Attempts to start timer to auto hide the taskbar based on time.
+      */
+     private void tryStartTaskbarTimeout() {
+-        if (!shouldAllowTaskbarToAutoStash() || mIsStashed || mEnableBlockingTimeoutDuringTests) {
++        if (mActivity.isDestroyed() || !shouldAllowTaskbarToAutoStash()
++                || mIsStashed || mEnableBlockingTimeoutDuringTests) {
+             return;
+         }
+ 
+@@ -1644,6 +1648,9 @@ public class TaskbarStashController implements TaskbarControllers.LoggableTaskba
+     }
+ 
+     private void onTaskbarTimeout(Alarm alarm) {
++        if (mActivity.isDestroyed()) {
++            return;
++        }
+         if (mActivity.isTransientTaskbar()
+                 && mControllers.taskbarAutohideSuspendController
+                     .isTransientTaskbarStashingSuspended()) {
+diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarTranslationController.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarTranslationController.java
+index 01d6b3c..c6d0a4f 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarTranslationController.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarTranslationController.java
+@@ -111,8 +111,14 @@ public class TaskbarTranslationController implements TaskbarControllers.Loggable
+         mSpringBounce = new SpringAnimationBuilder(mContext)
+                 .setStartValue(mTranslationYForSwipe.value)
+                 .setEndValue(0)
+-                .setDampingRatio(SpringForce.DAMPING_RATIO_MEDIUM_BOUNCY)
+-                .setStiffness(SpringForce.STIFFNESS_LOW)
++                // TB323FU 2026-11-23 (uifix4): 这里是「上滑回桌面」真正决定时长的弹簧。
++                // 原值 ζ=0.5 / k=200 且 build() 后没有 setDuration 夹取，弹簧按自己的物理
++                // 时间收敛（dY 150~600px ⇒ 约 0.66~0.99s），用户反馈「回桌面动画非常慢」。
++                // 改成与 TaskbarSpringOnStashController:82-83 相同的 ζ0.75 / k1500
++                // （同算式约 0.18~0.22s）。注意：不要再改 TaskbarStashController 的 250，
++                // 那些常量被 play() 里的 setDuration 夹住，改它们不影响这条路径。
++                .setDampingRatio(SpringForce.DAMPING_RATIO_LOW_BOUNCY)
++                .setStiffness(SpringForce.STIFFNESS_MEDIUM)
+                 .build(mTranslationYForSwipe, VALUE);
+         mSpringBounce.addListener(forEndCallback(() -> {
+             Preconditions.assertTaskbarUiThread();
+diff --git a/quickstep/src/com/android/launcher3/taskbar/customization/TaskbarFeatureEvaluator.kt b/quickstep/src/com/android/launcher3/taskbar/customization/TaskbarFeatureEvaluator.kt
+index 96b829a..3db5c01 100644
+--- a/quickstep/src/com/android/launcher3/taskbar/customization/TaskbarFeatureEvaluator.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/customization/TaskbarFeatureEvaluator.kt
+@@ -28,6 +28,7 @@ import com.android.launcher3.dagger.PerDisplaySingleton
+ import com.android.launcher3.display.DisplayController
+ import com.android.launcher3.display.LauncherDisplayInfo
+ import com.android.launcher3.statehandlers.DesktopVisibilityController
++import com.android.launcher3.taskbar.TaskbarManagerImpl
+ import com.android.launcher3.util.DaggerSingletonObject
+ import com.android.launcher3.util.NavigationMode.NO_BUTTON
+ import com.android.launcher3.util.NavigationMode.THREE_BUTTONS
+@@ -77,11 +78,19 @@ constructor(
+             ) {
+                 true
+             } else {
+-                launcherPrefs.get(TASKBAR_PINNING)
++                // TB323FU: user-selected taskbar behavior overrides AOSP pinning preference.
++                when (TaskbarManagerImpl.getUserTaskbarMode(context)) {
++                    TaskbarManagerImpl.TASKBAR_MODE_PINNED -> true
++                    TaskbarManagerImpl.TASKBAR_MODE_HIDDEN -> false
++                    else -> launcherPrefs.get(TASKBAR_PINNING)
++                }
+             }
+ 
+     val supportsPinningPopup: Boolean
+-        get() = !hasNavButtons
++        get() =
++            !hasNavButtons &&
++                TaskbarManagerImpl.getUserTaskbarMode(context) ==
++                    TaskbarManagerImpl.TASKBAR_MODE_AUTO
+ 
+     val isPersistent: Boolean
+         get() = isPinned || hasNavButtons
+diff --git a/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java b/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java
+index ea1949b..ba9753e 100644
+--- a/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java
++++ b/quickstep/src/com/android/launcher3/uioverrides/QuickstepLauncher.java
+@@ -678,6 +678,7 @@ public class QuickstepLauncher extends Launcher implements RecentsViewContainer,
+     @Override
+     public void onStateSetEnd(LauncherState state) {
+         super.onStateSetEnd(state);
++        com.android.quickstep.util.WallpaperBackdropClient.onLauncherState(this, state);
+         handlePendingActivityRequest();
+ 
+         switch (state.ordinal) {
+diff --git a/quickstep/src/com/android/quickstep/AbsSwipeUpHandler.java b/quickstep/src/com/android/quickstep/AbsSwipeUpHandler.java
+index afa87a5..4954236 100644
+--- a/quickstep/src/com/android/quickstep/AbsSwipeUpHandler.java
++++ b/quickstep/src/com/android/quickstep/AbsSwipeUpHandler.java
+@@ -1076,6 +1076,14 @@ public abstract class AbsSwipeUpHandler<
+     public void onRecentsAnimationStart(RecentsAnimationController controller,
+             RecentsAnimationTargets targets, @Nullable TransitionInfo transitionInfo) {
+         super.onRecentsAnimationStart(controller, targets, transitionInfo);
++        if (mGestureState.getEndTarget() != null) {
++            com.android.quickstep.util.WallpaperBackdropClient.setGestureScene(
++                    mGestureState.getEndTarget() == RECENTS
++                        ? com.android.wm.shell.shared.WallpaperBackdropContract.SCENE_OVERVIEW
++                        : mGestureState.getEndTarget() == HOME
++                            ? com.android.wm.shell.shared.WallpaperBackdropContract.SCENE_HOME
++                            : com.android.wm.shell.shared.WallpaperBackdropContract.SCENE_APP);
++        }
+         boolean forDesktop;
+             GroupedTaskInfo groupedTaskInfo;
+             if (mGestureState.getRunningTask() != null
+@@ -1603,6 +1611,12 @@ public abstract class AbsSwipeUpHandler<
+                 velocityPxPerMs, endVelocityPxPerMs, isFling, isCancel, horizontalTouchSlopPassed);
+         // Set the state, but don't notify until the animation completes
+         mGestureState.setEndTarget(endTarget, false /* isAtomic */);
++        com.android.quickstep.util.WallpaperBackdropClient.setGestureScene(
++                endTarget == RECENTS
++                    ? com.android.wm.shell.shared.WallpaperBackdropContract.SCENE_OVERVIEW
++                    : endTarget == HOME
++                        ? com.android.wm.shell.shared.WallpaperBackdropContract.SCENE_HOME
++                        : com.android.wm.shell.shared.WallpaperBackdropContract.SCENE_APP);
+         mAnimationFactory.setEndTarget(endTarget);
+ 
+         if (mIsTransientTaskbar && mContainerInterface.getTaskbarInteractor() != null) {
+@@ -1821,6 +1835,8 @@ public abstract class AbsSwipeUpHandler<
+     @UiThread
+     private void animateToProgressInternal(float start, float end, long duration,
+             Interpolator interpolator, GestureEndTarget target, PointF velocityPxPerMs) {
++        // Preserve an in-flight attach when settling into overview. A zero-duration
++        // update cancels that animation and snaps the adjacent cards to their endpoint.
+         maybeUpdateRecentsAttachedState();
+ 
+         // If we are transitioning to launcher, then listen for the activity to be restarted while
+diff --git a/quickstep/src/com/android/quickstep/AspectRatioSystemShortcut.kt b/quickstep/src/com/android/quickstep/AspectRatioSystemShortcut.kt
+index 87e6792..ba5ebfd 100644
+--- a/quickstep/src/com/android/quickstep/AspectRatioSystemShortcut.kt
++++ b/quickstep/src/com/android/quickstep/AspectRatioSystemShortcut.kt
+@@ -16,6 +16,7 @@
+ 
+ package com.android.quickstep
+ 
++import android.content.Context
+ import android.content.Intent
+ import android.provider.Settings
+ import android.view.View
+@@ -74,6 +75,11 @@ private constructor(
+             taskContainer: TaskContainer,
+         ): List<AspectRatioSystemShortcut>? =
+             when {
++                // TB323FU req3b: hide the "change aspect ratio" entry while it is broken.
++                // Re-enable by flipping the bool in res/values/config_tb323fu.xml to true.
++                !(viewContainer as Context).resources.getBoolean(
++                    R.bool.config_showAspectRatioSystemShortcut
++                ) -> null
+                 // The option is only shown on sw600dp+ screens (checked by isTablet)
+                 !viewContainer.deviceProfile.deviceProperties.isLargeScreen -> null
+                 else -> {
+diff --git a/quickstep/src/com/android/quickstep/DesktopFullscreenDrawParams.kt b/quickstep/src/com/android/quickstep/DesktopFullscreenDrawParams.kt
+index 01b4966..fb54bcf 100644
+--- a/quickstep/src/com/android/quickstep/DesktopFullscreenDrawParams.kt
++++ b/quickstep/src/com/android/quickstep/DesktopFullscreenDrawParams.kt
+@@ -17,7 +17,7 @@
+ package com.android.quickstep
+ 
+ import android.content.Context
+-import com.android.launcher3.R
++import com.android.systemui.shared.system.QuickStepContract
+ 
+ // DesktopTaskView thumbnail's corner radius is independent of fullscreenProgress.
+ open class DesktopFullscreenDrawParams
+@@ -28,6 +28,6 @@ constructor(context: Context, cornerRadiusProvider: (Context) -> Float = ::compu
+         // computeCornerRadius is used as cornerRadiusProvider, so
+         // QuickStepContract::getWindowCornerRadius can be mocked properly.
+         fun computeCornerRadius(context: Context): Float =
+-            context.resources.getDimension(R.dimen.desktop_windowing_freeform_rounded_corner_radius)
++            QuickStepContract.getWindowCornerRadius(context)
+     }
+ }
+diff --git a/quickstep/src/com/android/quickstep/FullscreenDrawParams.kt b/quickstep/src/com/android/quickstep/FullscreenDrawParams.kt
+index 002a63b..187c1b8 100644
+--- a/quickstep/src/com/android/quickstep/FullscreenDrawParams.kt
++++ b/quickstep/src/com/android/quickstep/FullscreenDrawParams.kt
+@@ -69,6 +69,12 @@ constructor(
+                 ActivityContext.lookupContextNoThrow(context)
+                     ?: return QuickStepContract.getWindowCornerRadius(context)
+ 
++            if (activityContext.deviceProfile?.deviceProperties?.isLargeScreen == true) {
++                // Fullscreen app surfaces must meet the framework's physical screen corners,
++                // independently of whether the taskbar is pinned or transient.
++                return QuickStepContract.getWindowCornerRadius(context)
++            }
++
+             return if (
+                 activityContext.deviceProfile
+                     ?.deviceProperties
+diff --git a/quickstep/src/com/android/quickstep/RecentsAnimationCallbacks.java b/quickstep/src/com/android/quickstep/RecentsAnimationCallbacks.java
+index c0b9f68..033cc57 100644
+--- a/quickstep/src/com/android/quickstep/RecentsAnimationCallbacks.java
++++ b/quickstep/src/com/android/quickstep/RecentsAnimationCallbacks.java
+@@ -125,6 +125,8 @@ public class RecentsAnimationCallbacks implements
+ 
+         mController = new RecentsAnimationController(animationController,
+                 this::onAnimationFinished);
++        mController.setWallpaperBackdropGeneration(
++                com.android.quickstep.util.WallpaperBackdropClient.generationForExtras(extras));
+         if (mCancelled) {
+             Utilities.postAsyncCallback(
+                     MAIN_EXECUTOR.getHandler(),
+@@ -144,6 +146,7 @@ public class RecentsAnimationCallbacks implements
+                     wallpaperTargets, nonAppTargets, homeContentInsets, extras);
+ 
+             Utilities.postAsyncCallback(MAIN_EXECUTOR.getHandler(), () -> {
++                com.android.quickstep.util.WallpaperBackdropClient.onRecentsStart(extras);
+                 ActiveGestureProtoLogProxy.logOnRecentsAnimationStart(targets.apps.length);
+                 for (RecentsAnimationListener listener : getListeners()) {
+                     listener.onRecentsAnimationStart(mController, targets, transitionInfo);
+diff --git a/quickstep/src/com/android/quickstep/RecentsAnimationController.java b/quickstep/src/com/android/quickstep/RecentsAnimationController.java
+index ca50fbe..c02354b 100644
+--- a/quickstep/src/com/android/quickstep/RecentsAnimationController.java
++++ b/quickstep/src/com/android/quickstep/RecentsAnimationController.java
+@@ -56,6 +56,11 @@ public class RecentsAnimationController {
+ 
+     private boolean mUseLauncherSysBarFlags = false;
+     private boolean mFinishRequested = false;
++    private long mWallpaperBackdropGeneration;
++
++    public void setWallpaperBackdropGeneration(long generation) {
++        mWallpaperBackdropGeneration = generation;
++    }
+     // Only valid when mFinishRequested == true.
+     private boolean mFinishTargetIsLauncher;
+     private RunnableList mPendingFinishCallbacks = new RunnableList();
+@@ -156,8 +161,11 @@ public class RecentsAnimationController {
+         mFinishRequested = true;
+         mFinishTargetIsLauncher = toHome;
+         mOnFinishedListener.accept(this);
++        final int backdropScene =
++                com.android.quickstep.util.WallpaperBackdropClient.finishScene(toHome);
+         Runnable finishCb = () -> {
+-            mController.finish(toHome, sendUserLeaveHint, new IResultReceiver.Stub() {
++            mController.finishWithWallpaperBackdrop(toHome, sendUserLeaveHint,
++                    mWallpaperBackdropGeneration, backdropScene, new IResultReceiver.Stub() {
+                 @Override
+                 public void send(int i, Bundle bundle) throws RemoteException {
+                     ActiveGestureProtoLogProxy.logFinishRecentsAnimationCallback();
+diff --git a/quickstep/src/com/android/quickstep/SystemUiProxy.kt b/quickstep/src/com/android/quickstep/SystemUiProxy.kt
+index 097c61f..eb6e956 100644
+--- a/quickstep/src/com/android/quickstep/SystemUiProxy.kt
++++ b/quickstep/src/com/android/quickstep/SystemUiProxy.kt
+@@ -331,6 +331,9 @@ constructor(
+             ISysuiUnlockAnimationController.Stub.asInterface(
+                 params.getBinder(ISysuiUnlockAnimationController.DESCRIPTOR)
+             )
++        com.android.quickstep.util.WallpaperBackdropClient.connect(
++            com.android.wm.shell.compatui.letterbox.IWallpaperLetterboxBackdrop.Stub.asInterface(
++                params.getBinder(com.android.wm.shell.compatui.letterbox.IWallpaperLetterboxBackdrop.DESCRIPTOR)))
+         recentTasks = IRecentTasks.Stub.asInterface(params.getBinder(IRecentTasks.DESCRIPTOR))
+         backAnimation = IBackAnimation.Stub.asInterface(params.getBinder(IBackAnimation.DESCRIPTOR))
+         desktopMode = IDesktopMode.Stub.asInterface(params.getBinder(IDesktopMode.DESCRIPTOR))
+diff --git a/quickstep/src/com/android/quickstep/recents/domain/usecase/GetThumbnailPositionUseCase.kt b/quickstep/src/com/android/quickstep/recents/domain/usecase/GetThumbnailPositionUseCase.kt
+index 9f0c700..3e666c9 100644
+--- a/quickstep/src/com/android/quickstep/recents/domain/usecase/GetThumbnailPositionUseCase.kt
++++ b/quickstep/src/com/android/quickstep/recents/domain/usecase/GetThumbnailPositionUseCase.kt
+@@ -16,6 +16,7 @@
+ 
+ package com.android.quickstep.recents.domain.usecase
+ 
++import android.app.WindowConfiguration.WINDOWING_MODE_MULTI_WINDOW
+ import android.graphics.Matrix
+ import android.graphics.Rect
+ import com.android.quickstep.recents.data.RecentsDeviceProfileRepository
+@@ -48,9 +49,23 @@ constructor(
+ 
+         val previewPositionHelper = previewPositionHelperProvider.get()
+         previewPositionHelper.setSplitBounds(splitBounds, splitPosition)
++        // Multi-window insets are pane-local, while the snapshot is task-local. For fullscreen
++        // letterboxed/parallel-world tasks, the inset regions are the background bands that must
++        // remain visible in Overview; TaskThumbnailView clears those pixels to transparent and
++        // lets the blurred Overview wallpaper show through. In both cases, do not crop these
++        // regions out of the thumbnail matrix.
++        val hasLetterboxInsets = thumbnailData.letterboxInsets.left > 0 ||
++            thumbnailData.letterboxInsets.top > 0 || thumbnailData.letterboxInsets.right > 0 ||
++            thumbnailData.letterboxInsets.bottom > 0
++        val matrixThumbnailData =
++            if (thumbnailData.windowingMode == WINDOWING_MODE_MULTI_WINDOW || hasLetterboxInsets) {
++                thumbnailData.copy(letterboxInsets = Rect())
++            } else {
++                thumbnailData
++            }
+         previewPositionHelper.updateThumbnailMatrix(
+             Rect(0, 0, thumbnail.width, thumbnail.height),
+-            thumbnailData,
++            matrixThumbnailData,
+             width,
+             height,
+             deviceProfileRepository.getRecentsDeviceProfile().isLargeScreen,
+diff --git a/quickstep/src/com/android/quickstep/recents/ui/mapper/TaskUiStateMapper.kt b/quickstep/src/com/android/quickstep/recents/ui/mapper/TaskUiStateMapper.kt
+index 90e60bb..8e6c6d5 100644
+--- a/quickstep/src/com/android/quickstep/recents/ui/mapper/TaskUiStateMapper.kt
++++ b/quickstep/src/com/android/quickstep/recents/ui/mapper/TaskUiStateMapper.kt
+@@ -99,6 +99,8 @@ object TaskUiStateMapper {
+                         taskData.thumbnailData.thumbnail!!,
+                         taskData.thumbnailData.rotation,
+                         taskData.backgroundColor,
++                        taskData.thumbnailData.isTranslucent,
++                        taskData.thumbnailData.letterboxInsets,
+                     ),
+                     taskData.icon,
+                 )
+diff --git a/quickstep/src/com/android/quickstep/split/SplitAnimationController.kt b/quickstep/src/com/android/quickstep/split/SplitAnimationController.kt
+index e3b7f06..205cd98 100644
+--- a/quickstep/src/com/android/quickstep/split/SplitAnimationController.kt
++++ b/quickstep/src/com/android/quickstep/split/SplitAnimationController.kt
+@@ -494,9 +494,15 @@ class SplitAnimationController(val splitSelectStateController: SplitSelectStateC
+         if (info == null && t == null) {
+             // (Legacy animation) Tapping a split tile in Overview
+             // TODO (b/315490678): Ensure that this works with app pairs flow
+-            check(apps != null && wallpapers != null && nonApps != null) {
+-                "trying to call composeRecentsSplitLaunchAnimatorLegacy, but encountered an " +
+-                    "unexpected null"
++            if (apps == null || wallpapers == null || nonApps == null) {
++                // TB323FU fix (2026-11-14): never crash the Launcher on an unexpected launch
++                // state. The legacy animator needs the RemoteAnimationTarget arrays; without
++                // them just finish the transition without playing an animation.
++                Log.w(TAG, "playSplitLaunchAnimation: legacy launch without animation targets " +
++                        "(apps=$apps, wallpapers=$wallpapers, nonApps=$nonApps); " +
++                        "finishing without animation")
++                finishCallback.run()
++                return
+             }
+ 
+             composeRecentsSplitLaunchAnimatorLegacy(
+@@ -516,8 +522,14 @@ class SplitAnimationController(val splitSelectStateController: SplitSelectStateC
+ 
+         if (launchingTaskView != null) {
+             // Tapping a split tile in Overview
+-            check(info != null && t != null) {
+-                "trying to launch a GroupedTaskView, but encountered an unexpected null"
++            if (info == null || t == null) {
++                // TB323FU fix (2026-11-14): mixed null launch state (e.g. transaction but no
++                // transition info during a race) used to throw here; finish gracefully instead.
++                Log.w(TAG, "playSplitLaunchAnimation: GroupedTaskView launch without " +
++                        "transition info/transaction (info=$info, t=$t); " +
++                        "finishing without animation")
++                finishCallback.run()
++                return
+             }
+ 
+             composeRecentsSplitLaunchAnimator(
+@@ -530,8 +542,13 @@ class SplitAnimationController(val splitSelectStateController: SplitSelectStateC
+             )
+         } else if (launchingIconView != null) {
+             // Tapping an app pair icon
+-            check(info != null && t != null) {
+-                "trying to launch an app pair icon, but encountered an unexpected null"
++            if (info == null || t == null) {
++                // TB323FU fix (2026-11-14): same crash class as the dropbox 2026-11-13 reports,
++                // but for the app-pair icon launch path; finish gracefully instead.
++                Log.w(TAG, "playSplitLaunchAnimation: app pair icon launch without transition " +
++                        "info/transaction (info=$info, t=$t); finishing without animation")
++                finishCallback.run()
++                return
+             }
+             when (val launchKind = getSplitLaunchKind(launchingIconView, info)) {
+                 SplitLaunchKind.SPLIT,
+@@ -559,9 +576,13 @@ class SplitAnimationController(val splitSelectStateController: SplitSelectStateC
+             }
+         } else {
+             // Fallback case: simple fade-in animation
+-            check(info != null && t != null) {
+-                "trying to call composeFadeInSplitLaunchAnimator, but encountered an " +
+-                    "unexpected null"
++            if (info == null || t == null) {
++                // TB323FU fix (2026-11-14): the fade-in animator also needs info+transaction;
++                // finish the transition without animating instead of crashing.
++                Log.w(TAG, "playSplitLaunchAnimation: fallback fade-in without transition " +
++                        "info/transaction (info=$info, t=$t); finishing without animation")
++                finishCallback.run()
++                return
+             }
+ 
+             composeFadeInSplitLaunchAnimator(
+@@ -775,7 +796,14 @@ class SplitAnimationController(val splitSelectStateController: SplitSelectStateC
+         val launchAnimation = AnimatorSet()
+ 
+         val splitRoots: Pair<Change, List<Change>>? = extractTopParentAndChildren(transitionInfo)
+-        check(splitRoots != null) { "Could not find split roots" }
++        if (splitRoots == null) {
++            // TB323FU fix: a split launch can race with a rotation/relaunch and the transition
++            // info may be missing the split task roots. check() used to crash the Launcher here;
++            // finish the transition without the icon animation instead.
++            Log.w(TAG, "composeIconSplitLaunchAnimator: no split roots, skipping animation")
++            finishCallback.run()
++            return
++        }
+ 
+         // Will point to change (0) in diagram above
+         val mainRootCandidate = splitRoots.first
+@@ -924,7 +952,14 @@ class SplitAnimationController(val splitSelectStateController: SplitSelectStateC
+         }
+ 
+         // If we could not find a proper root candidate, something went wrong.
+-        check(rootCandidate != null) { "Could not find a split root candidate" }
++        if (rootCandidate == null) {
++            // TB323FU fix: never crash the Launcher on an unexpected transition layout; finish
++            // the transition without the icon animation instead.
++            Log.w(TAG, "composeFullscreenIconSplitLaunchAnimator: no split root candidate, " +
++                    "skipping animation")
++            finishCallback.run()
++            return
++        }
+ 
+         // Recurse up the tree until parent is null, then we've found our root.
+         var parentToken: WindowContainerToken? = rootCandidate.parent
+@@ -934,7 +969,12 @@ class SplitAnimationController(val splitSelectStateController: SplitSelectStateC
+         }
+ 
+         // Make sure nothing weird happened, like getChange() returning null.
+-        check(rootCandidate != null) { "Failed to find a root leash" }
++        if (rootCandidate == null) {
++            Log.w(TAG, "composeFullscreenIconSplitLaunchAnimator: failed to find a root leash, " +
++                    "skipping animation")
++            finishCallback.run()
++            return
++        }
+ 
+         // Create a new floating view in Launcher, positioned above the launching icon
+         val drawableArea = launchingIconView.iconDrawableArea
+@@ -1068,7 +1108,13 @@ class SplitAnimationController(val splitSelectStateController: SplitSelectStateC
+         progressUpdater.interpolator = Interpolators.EMPHASIZED
+ 
+         val splitTree: Pair<Change, List<Change>>? = extractTopParentAndChildren(transitionInfo)
+-        check(splitTree != null) { "Could not find a split root candidate" }
++        if (splitTree == null) {
++            // TB323FU fix: same crash class as the dropbox 2026-11-13 reports, but for the
++            // scale-up fallback animation; finish the transition without animating instead.
++            Log.w(TAG, "composeScaleUpLaunchAnimation: no split root candidate, skipping animation")
++            finishCallback.run()
++            return
++        }
+         val rootCandidate = splitTree.first
+         val stageRootTaskIds: Set<Int> = splitTree.second.map { it.taskInfo!!.taskId }.toSet()
+         val leafTasks: List<Change> =
+@@ -1179,8 +1225,14 @@ class SplitAnimationController(val splitSelectStateController: SplitSelectStateC
+             // Find the target tasks' root tasks since those are the split stages that need to
+             // be animated (the tasks themselves are children and thus inherit animation).
+             if (taskId == initialTaskId || taskId == secondTaskId) {
+-                check(mode == TRANSIT_OPEN || mode == TRANSIT_TO_FRONT) {
+-                    "Expected task to be showing, but it is $mode"
++                // TB323FU fix (2026-11-14): a split-launch transition can legitimately
++                // contain a non-OPEN/non-TO_FRONT change for one of the split tasks
++                // (e.g. TRANSIT_CHANGE after a concurrent rotation/relaunch). Throwing
++                // here crashed the Launcher (dropbox 2026-11-13 00:04-00:25, 9 times).
++                // Log and keep animating the layers that are available instead.
++                if (mode != TRANSIT_OPEN && mode != TRANSIT_TO_FRONT) {
++                    Log.w(TAG, "composeFadeInSplitLaunchAnimator: task $taskId mode=$mode " +
++                            "(expected OPEN/TO_FRONT); animating available layers anyway")
+                 }
+             }
+ 
+diff --git a/quickstep/src/com/android/quickstep/task/thumbnail/TaskThumbnailUiState.kt b/quickstep/src/com/android/quickstep/task/thumbnail/TaskThumbnailUiState.kt
+index c32dfde..c86eca0 100644
+--- a/quickstep/src/com/android/quickstep/task/thumbnail/TaskThumbnailUiState.kt
++++ b/quickstep/src/com/android/quickstep/task/thumbnail/TaskThumbnailUiState.kt
+@@ -17,6 +17,7 @@
+ package com.android.quickstep.task.thumbnail
+ 
+ import android.graphics.Bitmap
++import android.graphics.Rect
+ import android.graphics.drawable.Drawable
+ import android.view.Surface
+ import androidx.annotation.ColorInt
+@@ -37,5 +38,7 @@ sealed class TaskThumbnailUiState {
+         val bitmap: Bitmap,
+         @Surface.Rotation val thumbnailRotation: Int,
+         @ColorInt val backgroundColor: Int,
++        val isTranslucent: Boolean,
++        val letterboxInsets: Rect,
+     )
+ }
+diff --git a/quickstep/src/com/android/quickstep/task/thumbnail/TaskThumbnailView.kt b/quickstep/src/com/android/quickstep/task/thumbnail/TaskThumbnailView.kt
+index c6efe09..31eb3bb 100644
+--- a/quickstep/src/com/android/quickstep/task/thumbnail/TaskThumbnailView.kt
++++ b/quickstep/src/com/android/quickstep/task/thumbnail/TaskThumbnailView.kt
+@@ -17,11 +17,16 @@
+ package com.android.quickstep.task.thumbnail
+ 
+ import android.content.Context
++import android.graphics.Bitmap
+ import android.graphics.Color
+ import android.graphics.Matrix
+ import android.graphics.Outline
+ import android.graphics.Path
++import android.graphics.PorterDuff
++import android.graphics.PorterDuffXfermode
+ import android.graphics.Rect
++import android.graphics.Paint
++import android.graphics.Canvas
+ import android.graphics.drawable.ShapeDrawable
+ import android.util.AttributeSet
+ import android.util.Log
+@@ -54,6 +59,12 @@ class TaskThumbnailView : FrameLayout, ViewPool.Reusable {
+     }
+     private val outlinePath = Path()
+     private var onSizeChanged: ((width: Int, height: Int) -> Unit)? = null
++    // A task snapshot does not contain Shell's task-leash StaticBlurBackdrop. For letterboxed
++    // tasks its letterboxInsets identify the side bands; clear those pixels in a cached copy so
++    // the Overview wallpaper (already blurred by Launcher depth) shows through behind the card.
++    private var maskedSnapshotSource: Bitmap? = null
++    private var maskedSnapshotInsets: Rect? = null
++    private var maskedSnapshotBitmap: Bitmap? = null
+ 
+     private var uiState: TaskThumbnailUiState = Uninitialized
+ 
+@@ -128,11 +139,21 @@ class TaskThumbnailView : FrameLayout, ViewPool.Reusable {
+         uiState = Uninitialized
+         outlineBounds = null
+         resetViews()
++        maskedSnapshotBitmap?.takeIf { !it.isRecycled }?.recycle()
++        maskedSnapshotBitmap = null
++        maskedSnapshotSource = null
++        maskedSnapshotInsets = null
+     }
+ 
+     fun setState(state: TaskThumbnailUiState, taskId: Int? = null) {
+         if (uiState == state) return
+         logDebug("taskId: $taskId - uiState changed from: $uiState to: $state")
++        if (state is SnapshotSplash) {
++            val s = state.snapshot
++            Log.d(TAG, "DIAG taskId=$taskId bmp=${s.bitmap.width}x${s.bitmap.height} " +
++                "lb=${s.letterboxInsets} translucent=${s.isTranslucent} " +
++                "bg=#${Integer.toHexString(s.backgroundColor)}")
++        }
+         uiState = state
+         resetViews()
+         when (state) {
+@@ -206,13 +227,55 @@ class TaskThumbnailView : FrameLayout, ViewPool.Reusable {
+     }
+ 
+     private fun drawSnapshot(snapshot: Snapshot) {
+-        // Always draw the background since the snapshots might be translucent or partially empty
+-        // E.g. reparented tasks from drag-to-dismiss split screen.
+-        drawBackground(snapshot.backgroundColor)
+-        thumbnailView.setImageBitmap(snapshot.bitmap)
++        // TB323FU (uifix2): for letterboxed tasks the snapshot's letterbox area is transparent;
++        // filling it with the app theme color exposed a solid white/black band on the sides of
++        // the card. Leave it transparent so the overview wallpaper blur shows through, matching
++        // the foreground letterbox backdrop. Translucent or non-letterboxed tasks keep the AOSP
++        // theme-color fallback.
++        val insets = snapshot.letterboxInsets
++        // Rect insets use left/right/top/bottom as amounts; two equal left/right values make
++        // Rect.isEmpty() true even though there is a real letterbox. Check the amounts instead.
++        val hasLetterboxInsets = insets.left > 0 || insets.top > 0
++                || insets.right > 0 || insets.bottom > 0
++        if (hasLetterboxInsets) {
++            // Keep the entire task canvas in the card: the inset pixels are where the task-leash
++            // static backdrop lived, but TaskSnapshot captures only app windows and fills those
++            // pixels with the theme color. Clear those bands in a copy and leave the card
++            // transparent so the blurred Overview wallpaper behind it supplies the same visual
++            // background during SnapshotSplash as the live tile has from StaticBlurBackdrop.
++            thumbnailView.setImageBitmap(snapshotWithTransparentInsets(snapshot))
++            setBackgroundColor(Color.TRANSPARENT)
++        } else {
++            drawBackground(snapshot.backgroundColor)
++            thumbnailView.setImageBitmap(snapshot.bitmap)
++        }
+         thumbnailView.isInvisible = false
+     }
+ 
++    private fun snapshotWithTransparentInsets(snapshot: Snapshot): Bitmap {
++        val source = snapshot.bitmap
++        val insets = snapshot.letterboxInsets
++        if (maskedSnapshotSource === source && maskedSnapshotInsets == insets &&
++            maskedSnapshotBitmap?.isRecycled == false) {
++            return maskedSnapshotBitmap!!
++        }
++        maskedSnapshotBitmap?.takeIf { !it.isRecycled }?.recycle()
++        val copy = source.copy(Bitmap.Config.ARGB_8888, true) ?: return source
++        val clear = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
++        val canvas = Canvas(copy)
++        val w = copy.width.toFloat()
++        val h = copy.height.toFloat()
++        if (insets.left > 0) canvas.drawRect(0f, 0f, insets.left.toFloat(), h, clear)
++        if (insets.right > 0) canvas.drawRect((copy.width - insets.right).toFloat(), 0f, w, h, clear)
++        if (insets.top > 0) canvas.drawRect(0f, 0f, w, insets.top.toFloat(), clear)
++        if (insets.bottom > 0) canvas.drawRect(0f, (copy.height - insets.bottom).toFloat(),
++            w, h, clear)
++        maskedSnapshotSource = source
++        maskedSnapshotInsets = Rect(insets)
++        maskedSnapshotBitmap = copy
++        return copy
++    }
++
+     fun setImageMatrix(matrix: Matrix) {
+         if (uiState is SnapshotSplash) {
+             thumbnailView.imageMatrix = matrix
+diff --git a/quickstep/src/com/android/quickstep/util/BaseDepthControllerImpl.java b/quickstep/src/com/android/quickstep/util/BaseDepthControllerImpl.java
+index a4a4279..d015e0d 100644
+--- a/quickstep/src/com/android/quickstep/util/BaseDepthControllerImpl.java
++++ b/quickstep/src/com/android/quickstep/util/BaseDepthControllerImpl.java
+@@ -127,6 +127,11 @@ public class BaseDepthControllerImpl<
+     protected boolean mWaitingOnSurfaceValidity;
+ 
+     private SurfaceControl mBlurSurface = null;
++    private SurfaceControl.Transaction mWallpaperBackdropSyncTransaction;
++    private boolean mLastWallpaperBackdropOwned;
++    private boolean mWallpaperBackdropAwaitingCommit;
++    private SurfaceControl.Transaction mWallpaperBackdropDeferred;
++    private boolean mWallpaperBackdropBound;
+     /**
+      * Info for early wakeup requests to SurfaceFlinger.
+      */
+@@ -165,6 +170,23 @@ public class BaseDepthControllerImpl<
+             applyDepthAndBlur();
+             return null;
+         }));
++
++        mContainer.closeOnDestroy(() -> {
++            final SurfaceControl.Transaction cleanup = mWallpaperBackdropDeferred != null
++                    ? mWallpaperBackdropDeferred : new SurfaceControl.Transaction();
++            mWallpaperBackdropDeferred = null;
++            setEarlyWakeup(cleanup, false);
++            if (mBlurSurface != null && mBlurSurface.isValid()) {
++                cleanup.setBackgroundBlurRadius(mBlurSurface, 0);
++            }
++            if (mBaseSurface != null && mBaseSurface.isValid()) {
++                cleanup.setBackgroundBlurRadius(mBaseSurface, 0);
++            }
++            WallpaperBackdropClient.afterFrame(mContainer, () -> {
++                cleanup.apply();
++                cleanup.close();
++            });
++        });
+     }
+ 
+     @Override
+@@ -191,6 +213,43 @@ public class BaseDepthControllerImpl<
+     public void setSurfaceTransactionApplier(
+             @Nullable SurfaceTransactionApplier surfaceTransactionApplier) {
+         mSurfaceTransactionApplier = surfaceTransactionApplier;
++        // Quickstep creates this controller before inflating its root. The applier is
++        // installed only after setupViews, for both Launcher and RecentsActivity.
++        if (surfaceTransactionApplier != null) bindWallpaperBackdropIfReady();
++    }
++
++    private void bindWallpaperBackdropIfReady() {
++        if (mWallpaperBackdropBound || mContainer.getRootView() == null) return;
++        mWallpaperBackdropBound = true;
++        mContainer.closeOnDestroy(WallpaperBackdropClient.bind(
++                mContainer, mContainer.getRootView(), (owned, syncTransaction, awaitingCommit) -> {
++                    mWallpaperBackdropAwaitingCommit = awaitingCommit;
++                    if (mContainer.getScrimView() != null) {
++                        mContainer.getScrimView().setWallpaperBackdropSuppressed(owned);
++                    }
++                    mWallpaperBackdropSyncTransaction = syncTransaction;
++                    try {
++                        applyDepthAndBlur(null, false, false);
++                        if (syncTransaction != null && mWallpaperBackdropDeferred != null) {
++                            // The ordinary path may return early when blur/surface is unavailable.
++                            syncTransaction.merge(mWallpaperBackdropDeferred);
++                            mWallpaperBackdropDeferred.close();
++                            mWallpaperBackdropDeferred = null;
++                        }
++                        if (syncTransaction != null && (owned || !mCrossWindowBlursEnabled ||
++                                !BlurUtils.supportsBlursOnWindows() || mBaseSurface == null ||
++                                !mBaseSurface.isValid())) {
++                            if (mBaseSurface != null && mBaseSurface.isValid()) {
++                                syncTransaction.setBackgroundBlurRadius(mBaseSurface, 0);
++                            }
++                            if (mBlurSurface != null && mBlurSurface.isValid()) {
++                                syncTransaction.setBackgroundBlurRadius(mBlurSurface, 0);
++                            }
++                        }
++                    } finally {
++                        mWallpaperBackdropSyncTransaction = null;
++                    }
++                }));
+     }
+ 
+     public void setHasContentBehindContainer(boolean hasContentBehindContainer) {
+@@ -258,8 +317,10 @@ public class BaseDepthControllerImpl<
+ 
+         int previousBlur = mCurrentBlur;
+         int newBlur = shouldBlur() ? (int) (blurAmount * mMaxBlurRadius) : 0;
++        boolean backdropOwned = WallpaperBackdropClient.isOwned(mContainer);
+         int delta = Math.abs(newBlur - previousBlur);
+-        if (skipSimilarBlur && delta < Utilities.dpToPx(1) && newBlur != 0 && previousBlur != 0
++        if (skipSimilarBlur && backdropOwned == mLastWallpaperBackdropOwned
++                && delta < Utilities.dpToPx(1) && newBlur != 0 && previousBlur != 0
+                 && blurAmount != 1f) {
+             if (DEBUG) {
+                 Log.v(TAG, "Skipping small blur delta. newBlur: " + newBlur + " previousBlur: "
+@@ -268,6 +329,7 @@ public class BaseDepthControllerImpl<
+             return;
+         }
+         mCurrentBlur = newBlur;
++        mLastWallpaperBackdropOwned = backdropOwned;
+         Log.v(TAG, "Applying blur: " + mCurrentBlur + " to " + blurSurface + " applyImmediately: "
+                 + applyImmediately);
+ 
+@@ -275,8 +337,17 @@ public class BaseDepthControllerImpl<
+             surfaceTransaction = new SurfaceTransaction();
+         }
+ 
++        if (mWallpaperBackdropDeferred != null &&
++                (!mWallpaperBackdropAwaitingCommit || mWallpaperBackdropSyncTransaction != null)) {
++            // Preserve setup/remove/EarlyWakeup operations in original order; fresh blur
++            // writes below are authoritative over deferred older writes.
++            mWallpaperBackdropDeferred.merge(surfaceTransaction.getTransaction());
++            surfaceTransaction.getTransaction().merge(mWallpaperBackdropDeferred);
++            mWallpaperBackdropDeferred.close();
++            mWallpaperBackdropDeferred = null;
++        }
+         surfaceTransaction.forSurface(blurSurface)
+-                .setBackgroundBlurRadius(mCurrentBlur)
++                .setBackgroundBlurRadius(backdropOwned ? 0 : mCurrentBlur)
+                 .setOpaque(isSurfaceOpaque);
+         // Set early wake-up flags when we know we're executing an expensive operation, this way
+         // SurfaceFlinger will adjust its internal offsets to avoid jank.
+@@ -287,7 +358,18 @@ public class BaseDepthControllerImpl<
+             setEarlyWakeup(surfaceTransaction.getTransaction(), false);
+         }
+ 
+-        if (applyImmediately || mSurfaceTransactionApplier == null) {
++        if (mWallpaperBackdropSyncTransaction != null) {
++            mWallpaperBackdropSyncTransaction.merge(surfaceTransaction.getTransaction());
++            surfaceTransaction.getTransaction().close();
++        } else if (mWallpaperBackdropAwaitingCommit) {
++            // The handoff frame belongs to Shell. Defer later surface edits until its
++            // commit; keep setup/remove/EarlyWakeup operations instead of dropping them.
++            if (mWallpaperBackdropDeferred == null) {
++                mWallpaperBackdropDeferred = new SurfaceControl.Transaction();
++            }
++            mWallpaperBackdropDeferred.merge(surfaceTransaction.getTransaction());
++            surfaceTransaction.getTransaction().close();
++        } else if (applyImmediately || mSurfaceTransactionApplier == null) {
+             Log.d(TAG, "Applying blur immediately, mSurfaceTransactionApplier is null? "
+                     + (mSurfaceTransactionApplier == null));
+             surfaceTransaction.getTransaction().apply();
+@@ -311,7 +393,16 @@ public class BaseDepthControllerImpl<
+         }
+         try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
+             setEarlyWakeup(transaction, inEarlyWakeUp);
+-            transaction.apply();
++            if (mWallpaperBackdropSyncTransaction != null) {
++                mWallpaperBackdropSyncTransaction.merge(transaction);
++            } else if (mWallpaperBackdropAwaitingCommit) {
++                if (mWallpaperBackdropDeferred == null) {
++                    mWallpaperBackdropDeferred = new SurfaceControl.Transaction();
++                }
++                mWallpaperBackdropDeferred.merge(transaction);
++            } else {
++                transaction.apply();
++            }
+         }
+     }
+ 
+diff --git a/quickstep/src/com/android/quickstep/util/RecentsAtomicAnimationFactory.kt b/quickstep/src/com/android/quickstep/util/RecentsAtomicAnimationFactory.kt
+index c7cff3a..a134eaf 100644
+--- a/quickstep/src/com/android/quickstep/util/RecentsAtomicAnimationFactory.kt
++++ b/quickstep/src/com/android/quickstep/util/RecentsAtomicAnimationFactory.kt
+@@ -88,17 +88,31 @@ open class RecentsAtomicAnimationFactory<CONTAINER, STATE_TYPE : BaseState<STATE
+             }
+             INDEX_RECENTS_ATTACHED_ALPHA_ANIM,
+             INDEX_RECENTS_TRANSLATE_X_ANIM -> {
+-                SpringAnimationBuilder(container)
+-                    .setMinimumVisibleChange(DynamicAnimation.MIN_VISIBLE_CHANGE_SCALE)
+-                    .setDampingRatio(0.8f)
+-                    .setStiffness(250f)
+-                    .setValues(*values)
+-                    .build(
+-                        container.getOverviewPanel(),
+-                        if (index == INDEX_RECENTS_ATTACHED_ALPHA_ANIM)
+-                            RecentsView.RUNNING_TASK_ATTACH_ALPHA
+-                        else RecentsView.ADJACENT_PAGE_HORIZONTAL_OFFSET,
+-                    )
++                if (
++                    index == INDEX_RECENTS_TRANSLATE_X_ANIM &&
++                        container.deviceProfile.deviceProperties.isLargeScreen
++                ) {
++                    // A large-screen page offset moves adjacent cards by hundreds of pixels.
++                    // Keep that motion bounded; the caller supplies the attach duration.
++                    ObjectAnimator.ofFloat(
++                            container.getOverviewPanel(),
++                            RecentsView.ADJACENT_PAGE_HORIZONTAL_OFFSET,
++                            *values,
++                        )
++                        .apply { interpolator = FAST_OUT_SLOW_IN }
++                } else {
++                    SpringAnimationBuilder(container)
++                        .setMinimumVisibleChange(DynamicAnimation.MIN_VISIBLE_CHANGE_SCALE)
++                        .setDampingRatio(0.9f)
++                        .setStiffness(250f)
++                        .setValues(*values)
++                        .build(
++                            container.getOverviewPanel(),
++                            if (index == INDEX_RECENTS_ATTACHED_ALPHA_ANIM)
++                                RecentsView.RUNNING_TASK_ATTACH_ALPHA
++                            else RecentsView.ADJACENT_PAGE_HORIZONTAL_OFFSET,
++                        )
++                }
+             }
+             else -> super.createStateElementAnimation(index, *values)
+         }
+@@ -234,7 +248,11 @@ open class RecentsAtomicAnimationFactory<CONTAINER, STATE_TYPE : BaseState<STATE
+             config.setInterpolator(ANIM_SCRIM_FADE) { t: Float ->
+                 OVERSHOOT_1_2.getInterpolation(t).coerceAtMost(1f)
+             }
+-            config.setInterpolator(ANIM_OVERVIEW_TRANSLATE_X, OVERSHOOT_1_2)
++            config.setInterpolator(
++                ANIM_OVERVIEW_TRANSLATE_X,
++                if (container.deviceProfile.deviceProperties.isLargeScreen) FAST_OUT_SLOW_IN
++                else OVERSHOOT_1_2,
++            )
+             config.setInterpolator(ANIM_OVERVIEW_TRANSLATE_Y, OVERSHOOT_1_2)
+         } else if (fromState == HINT_STATE && toState == NORMAL) {
+             config.setInterpolator(ANIM_DEPTH, DECELERATE_3)
+diff --git a/quickstep/src/com/android/quickstep/util/ScalingWorkspaceRevealAnim.kt b/quickstep/src/com/android/quickstep/util/ScalingWorkspaceRevealAnim.kt
+index b138570..a00edf9 100644
+--- a/quickstep/src/com/android/quickstep/util/ScalingWorkspaceRevealAnim.kt
++++ b/quickstep/src/com/android/quickstep/util/ScalingWorkspaceRevealAnim.kt
+@@ -66,7 +66,10 @@ class ScalingWorkspaceRevealAnim(
+ ) {
+     companion object {
+         private const val FADE_DURATION_MS = 200L
+-        private const val SCALE_DURATION_MS = 1000L
++        // TB323FU 2026-11-23 (uifix5): AOSP 原值 1000L。在 3040x1904 大屏上，图标/热座
++        // 从缩小状态回到原位的距离很大，1000ms 观感「非常非常慢」（用户反馈，真机日志实测
++        // 997ms）。改成 350ms，与 QuickstepTransitionManager.CONTENT_SCALE_DURATION 对齐。
++        private const val SCALE_DURATION_MS = 350L
+         private const val MAX_ALPHA = 1f
+         private const val MIN_ALPHA = 0f
+         internal const val MAX_SIZE = 1f
+@@ -76,13 +79,16 @@ class ScalingWorkspaceRevealAnim(
+          * Custom interpolator for both the home and wallpaper scaling. Necessary because EMPHASIZED
+          * is too aggressive, but EMPHASIZED_DECELERATE is too soft.
+          */
++        // ANIM22_FLAT_INTERP: 原曲线在 x=0.32 时已完成 80.6% 位移（极度前置），
++        // 导致关闭转场「连续 20 帧 jump / maxD≈12.5」。此处改为接近均匀、
++        // 仅末端轻微减速：x=0.32 -> y≈0.34，总时长不变（仍 1000ms），
++        // 位移由前 32% 时间铺开到全程，每帧位移约降至 1/3。
+         @JvmField
+         val SCALE_INTERPOLATOR =
+             PathInterpolator(
+                 Path().apply {
+                     moveTo(0f, 0f)
+-                    cubicTo(0.045f, 0.0356f, 0.0975f, 0.2055f, 0.15f, 0.3952f)
+-                    cubicTo(0.235f, 0.6855f, 0.235f, 1f, 1f, 1f)
++                    cubicTo(0.25f, 0.25f, 0.45f, 0.55f, 1f, 1f)
+                 }
+             )
+ 
+diff --git a/quickstep/src/com/android/quickstep/util/TaskCornerRadius.java b/quickstep/src/com/android/quickstep/util/TaskCornerRadius.java
+index 6f9c99a..ead34e1 100644
+--- a/quickstep/src/com/android/quickstep/util/TaskCornerRadius.java
++++ b/quickstep/src/com/android/quickstep/util/TaskCornerRadius.java
+@@ -18,10 +18,10 @@ package com.android.quickstep.util;
+ import static com.android.systemui.shared.system.QuickStepContract.supportsRoundedCornersOnWindows;
+ 
+ import android.content.Context;
++import com.android.systemui.shared.system.QuickStepContract;
+ import android.content.res.Resources;
+ 
+ import com.android.launcher3.R;
+-import com.android.launcher3.util.Themes;
+ 
+ public class TaskCornerRadius {
+ 
+@@ -31,8 +31,7 @@ public class TaskCornerRadius {
+             return resources.getDimension(R.dimen.task_corner_radius_small);
+         }
+ 
+-        float overriddenRadius =
+-                resources.getDimension(R.dimen.task_corner_radius_override);
+-        return (overriddenRadius > 0) ? overriddenRadius : Themes.getDialogCornerRadius(context);
++        // Keep cards on the physical display arc rather than a dialog/taskbar radius.
++        return QuickStepContract.getWindowCornerRadius(context);
+     }
+ }
+diff --git a/quickstep/src/com/android/quickstep/util/WallpaperBackdropClient.java b/quickstep/src/com/android/quickstep/util/WallpaperBackdropClient.java
+new file mode 100644
+index 0000000..9696766
+--- /dev/null
++++ b/quickstep/src/com/android/quickstep/util/WallpaperBackdropClient.java
+@@ -0,0 +1,473 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package com.android.quickstep.util;
++
++import static com.android.launcher3.util.Executors.MAIN_EXECUTOR;
++import static com.android.wm.shell.shared.WallpaperBackdropContract.*;
++
++import android.content.Context;
++import android.os.Build;
++import android.os.Bundle;
++import android.os.IBinder;
++import android.os.RemoteException;
++import android.util.Log;
++import android.view.AttachedSurfaceControl;
++import android.view.SurfaceControl;
++import android.view.View;
++import android.window.SurfaceSyncGroup;
++
++import androidx.annotation.Nullable;
++
++import com.android.internal.os.IResultReceiver;
++import com.android.launcher3.LauncherState;
++import com.android.launcher3.util.SafeCloseable;
++import com.android.wm.shell.compatui.letterbox.IWallpaperLetterboxBackdrop;
++import com.android.wm.shell.compatui.letterbox.IWallpaperLetterboxBackdropListener;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.IdentityHashMap;
++import java.util.Map;
++import java.util.Objects;
++
++/** Explicit leases and managed SSGs. No native buffer transaction leaves ViewRoot/SSG/WMS. */
++public final class WallpaperBackdropClient {
++    private static final String TAG = "WallpaperBackdropClient";
++    private static final long CLIENT_DEADLINE_MS = 900L * Build.HW_TIMEOUT_MULTIPLIER;
++    private static final Map<Integer, Bundle> STATES = new HashMap<>();
++    private static final Map<Integer, Bundle> CONFIRMED = new HashMap<>();
++    private static final Map<Integer, Request> REQUESTS = new HashMap<>();
++    private static final ArrayList<Binding> BINDINGS = new ArrayList<>();
++    private static IWallpaperLetterboxBackdrop sRemote;
++    private static IWallpaperLetterboxBackdropListener sListener;
++    private static IBinder.DeathRecipient sDeath;
++    private static long sConnection;
++    private static int sScene = SCENE_UNKNOWN;
++
++    private WallpaperBackdropClient() {}
++
++    public interface Renderer {
++        // syncTransaction is an owned SETTER transaction. Append, never apply or close it.
++        void apply(boolean owned, @Nullable SurfaceControl.Transaction syncTransaction,
++                boolean awaitingCommit);
++    }
++
++    private static final class Binding {
++        final int displayId;
++        final View root;
++        final Renderer renderer;
++        Binding(Context context, View root, Renderer renderer) {
++            displayId = context.getDisplayId();
++            this.root = root;
++            this.renderer = renderer;
++        }
++    }
++
++    private static final class Request {
++        final long connection;
++        final long id;
++        final int displayId;
++        final long preparedRevision;
++        final boolean desiredOwned;
++        final IResultReceiver receiver;
++        final SurfaceSyncGroup group;
++        final SurfaceSyncGroup gate;
++        final IdentityHashMap<SurfaceSyncGroup, Boolean> roots = new IdentityHashMap<>();
++        final SurfaceControl.Transaction writes = new SurfaceControl.Transaction();
++        final Runnable watchdog;
++        final ArrayList<Runnable> afterCommit = new ArrayList<>();
++        boolean released;
++        boolean committed;
++        boolean readySent;
++        int failureFlags;
++        long releaseRevision;
++
++        Request(long connection, Bundle state, IResultReceiver receiver) {
++            this.connection = connection;
++            id = state.getLong(REQUEST);
++            displayId = state.getInt(DISPLAY);
++            preparedRevision = state.getLong(REVISION);
++            desiredOwned = state.getBoolean(OWNED);
++            this.receiver = receiver;
++            group = new SurfaceSyncGroup("WallpaperBackdrop-client-" + id);
++            gate = new SurfaceSyncGroup("WallpaperBackdrop-gate-" + id);
++            watchdog = () -> failLocal(this, FAILURE_DEADLINE, "client-deadline");
++        }
++    }
++
++    /** UI thread, called by the usual SystemUiProxy initialization path. */
++    public static void connect(@Nullable IWallpaperLetterboxBackdrop remote) {
++        if (sRemote == remote) return;
++        final IWallpaperLetterboxBackdrop old = sRemote;
++        if (old != null) {
++            try {
++                if (sDeath != null) old.asBinder().unlinkToDeath(sDeath, 0);
++                if (sListener != null) old.unregisterListener(sListener);
++            } catch (RemoteException ignored) { }
++        }
++        ++sConnection;
++        sRemote = remote;
++        sListener = null;
++        sDeath = null;
++        STATES.clear();
++        CONFIRMED.clear();
++        for (Request request : new ArrayList<>(REQUESTS.values())) {
++            request.failureFlags |= FAILURE_DISCONNECTED;
++            release(request); // only current fallback setters; platform still owns every buffer
++        }
++        REQUESTS.clear();
++        applyAll();
++        if (remote == null) return;
++        final long connection = sConnection;
++        sListener = new IWallpaperLetterboxBackdropListener.Stub() {
++            @Override
++            public void onStateChanged(Bundle state) {
++                post(() -> {
++                    if (connection != sConnection) return;
++                    confirm(state);
++                    final Request request = REQUESTS.get(state.getInt(DISPLAY));
++                    if (request != null && !request.released
++                            && state.getLong(REVISION) > request.preparedRevision) {
++                        failLocal(request, FAILURE_SUPERSEDED, "new-confirmed-state");
++                    }
++                    applyAll();
++                });
++            }
++            @Override
++            public void onPrepareState(Bundle state, IResultReceiver receiver) {
++                post(() -> prepare(connection, state, receiver));
++            }
++        };
++        sDeath = () -> post(() -> {
++            if (connection == sConnection) connect(null);
++        });
++        try {
++            remote.asBinder().linkToDeath(sDeath, 0);
++            remote.registerListener(sListener);
++            confirm(remote.getState(android.view.Display.DEFAULT_DISPLAY));
++            applyAll();
++        } catch (RemoteException e) {
++            Log.e(TAG, "Cannot connect wallpaper backdrop", e);
++            connect(null);
++        }
++    }
++
++    private static void post(Runnable runnable) {
++        // Always enqueue; do not enter protocol code from within an SSG callback/lock.
++        MAIN_EXECUTOR.getHandler().post(runnable);
++    }
++
++    public static SafeCloseable bind(Context context, View root, Renderer renderer) {
++        final Binding binding = new Binding(context, root, renderer);
++        BINDINGS.add(binding);
++        root.post(() -> {
++            if (BINDINGS.contains(binding)) apply(binding, null);
++        });
++        return () -> {
++            final Request request = REQUESTS.get(binding.displayId);
++            if (request != null) failLocal(request, FAILURE_ROOT, "renderer-destroyed");
++            BINDINGS.remove(binding);
++        };
++    }
++
++    /** Cleanup contains setters only and follows the last managed visual commit on this display. */
++    public static void afterFrame(Context context, Runnable cleanup) {
++        final Request request = REQUESTS.get(context.getDisplayId());
++        if (request == null || request.committed) cleanup.run();
++        else request.afterCommit.add(cleanup);
++    }
++
++    public static boolean isOwned(Context context) {
++        return owned(STATES.get(context.getDisplayId()));
++    }
++    private static boolean owned(Bundle state) {
++        return state != null && state.getBoolean(OWNED) && state.getLong(GENERATION) > 0
++                && state.getBinder(TASK_TOKEN) != null;
++    }
++    public static long generationForExtras(Bundle extras) {
++        final Bundle state = extras == null ? null : extras.getBundle(EXTRA);
++        return state == null || state.getInt(PROTOCOL) != VERSION ? 0L : state.getLong(GENERATION);
++    }
++    public static void onRecentsStart(Bundle extras) {
++        final Bundle state = extras == null ? null : extras.getBundle(EXTRA);
++        if (state == null || state.getInt(PROTOCOL) != VERSION) return;
++        confirm(state);
++        sScene = SCENE_UNKNOWN;
++        applyAll();
++    }
++    public static void setGestureScene(int scene) { sScene = scene; }
++    public static int finishScene(boolean toHome) {
++        if (!toHome) return SCENE_APP;
++        return sScene == SCENE_OVERVIEW ? SCENE_OVERVIEW : SCENE_HOME;
++    }
++    public static void onLauncherState(Context context, LauncherState state) {
++        if (state == LauncherState.BACKGROUND_APP) return;
++        sScene = state.isInOverview() ? SCENE_OVERVIEW : SCENE_HOME;
++        final Bundle lease = STATES.get(context.getDisplayId());
++        if (sRemote == null || !owned(lease)) return;
++        try {
++            sRemote.setLauncherScene(context.getDisplayId(), lease.getLong(GENERATION), sScene);
++        } catch (RemoteException e) {
++            Log.w(TAG, "Cannot report launcher scene", e);
++        }
++    }
++
++    private static void adopt(Map<Integer, Bundle> states, Bundle state) {
++        if (state == null || !state.containsKey(DISPLAY) || state.getInt(PROTOCOL) != VERSION) return;
++        final int displayId = state.getInt(DISPLAY);
++        final Bundle old = states.get(displayId);
++        if (old == null || state.getLong(REVISION) >= old.getLong(REVISION)) {
++            states.put(displayId, new Bundle(state));
++        }
++    }
++    private static void confirm(Bundle state) {
++        adopt(CONFIRMED, state);
++        adopt(STATES, state);
++    }
++    private static void apply(Binding binding, @Nullable SurfaceControl.Transaction writes) {
++        binding.renderer.apply(owned(STATES.get(binding.displayId)), writes,
++                REQUESTS.containsKey(binding.displayId));
++    }
++    private static void applyDisplay(int displayId, SurfaceControl.Transaction writes) {
++        for (Binding binding : new ArrayList<>(BINDINGS)) {
++            if (binding.displayId == displayId) apply(binding, writes);
++        }
++    }
++    private static void applyAll() {
++        for (Binding binding : new ArrayList<>(BINDINGS)) apply(binding, null);
++    }
++
++    private static void prepare(long connection, Bundle state, IResultReceiver receiver) {
++        final int displayId = state.getInt(DISPLAY);
++        final Bundle old = STATES.get(displayId);
++        if (connection != sConnection || state.getInt(PROTOCOL) != VERSION || old == null
++                || old.getLong(GENERATION) != state.getLong(EXPECTED_GENERATION)
++                || !Objects.equals(old.getBinder(TASK_TOKEN), state.getBinder(EXPECTED_TASK_TOKEN))
++                || state.getLong(REVISION) < old.getLong(REVISION)) {
++            send(receiver, FRAME_STALE, envelope(state, FAILURE_STALE));
++            return;
++        }
++        final Request previous = REQUESTS.get(displayId);
++        if (previous != null) failLocal(previous, FAILURE_SUPERSEDED, "new-prepare");
++        final ArrayList<Binding> bindings = new ArrayList<>();
++        for (Binding binding : BINDINGS) {
++            if (binding.displayId == displayId && binding.root.isAttachedToWindow()
++                    && binding.root.isShown()) bindings.add(binding);
++        }
++        if (bindings.isEmpty()) {
++            final StringBuilder roots = new StringBuilder();
++            for (Binding binding : BINDINGS) {
++                if (binding.displayId == displayId) roots.append(" attached=")
++                        .append(binding.root.isAttachedToWindow()).append(" shown=")
++                        .append(binding.root.isShown()).append(" visibility=")
++                        .append(binding.root.getVisibility()).append(" window=")
++                        .append(binding.root.getWindowVisibility());
++            }
++            Log.w(TAG, "FRAME_UNAVAILABLE request=" + state.getLong(REQUEST)
++                    + " display=" + displayId + " bindings=" + BINDINGS.size() + roots);
++            send(receiver, FRAME_UNAVAILABLE, envelope(state, FAILURE_ROOT));
++            return;
++        }
++        final Request request = new Request(connection, state, receiver);
++        REQUESTS.put(displayId, request);
++        adopt(STATES, state); // speculative render target; CONFIRMED remains authoritative
++        int addFailures = 0;
++        if (!request.group.add(request.gate, null)) addFailures++;
++        final IdentityHashMap<AttachedSurfaceControl, Boolean> controls = new IdentityHashMap<>();
++        for (Binding binding : bindings) {
++            final AttachedSurfaceControl control = binding.root.getRootSurfaceControl();
++            if (control == null) { addFailures++; continue; }
++            if (controls.put(control, Boolean.TRUE) != null) continue;
++            final SurfaceSyncGroup root = control.getOrCreateSurfaceSyncGroup();
++            if (root == null) { addFailures++; continue; }
++            request.roots.put(root, Boolean.FALSE);
++            root.addSyncBufferReadyCallback(WallpaperBackdropClient::post, produced -> {
++                request.roots.put(root, produced);
++                if (!produced) failLocal(request, FAILURE_ROOT, "no-produced-root-buffer");
++                else maybeReady(request);
++            });
++            if (!request.group.add(root, () -> {
++                for (Binding bound : bindings) {
++                    if (bound.root.getRootSurfaceControl() == control) {
++                        bound.renderer.apply(request.desiredOwned, request.writes, true);
++                        bound.root.invalidate();
++                    }
++                }
++            })) addFailures++;
++        }
++        final IResultReceiver decision = new IResultReceiver.Stub() {
++            @Override
++            public void send(int result, Bundle current) {
++                post(() -> decide(request, result, current));
++            }
++        };
++        final Bundle joined = progress(request);
++        joined.putBinder(GROUP, request.group.mISurfaceSyncGroup.asBinder());
++        joined.putBinder(DECISION, decision.asBinder());
++        joined.putInt(ROOT_COUNT, request.roots.size());
++        if (!send(receiver, FRAME_JOINED, joined)) {
++            request.failureFlags |= FAILURE_DISCONNECTED;
++        }
++        // The explicit gate holds this default SSG. No consumer intercepts any native frame.
++        request.group.markSyncReady();
++        MAIN_EXECUTOR.getHandler().postDelayed(request.watchdog, CLIENT_DEADLINE_MS);
++        if (addFailures != 0 || request.roots.isEmpty() || request.failureFlags != 0) {
++            failLocal(request, FAILURE_ROOT, "add-or-delivery-failed");
++        }
++    }
++
++    private static void maybeReady(Request request) {
++        if (request.released || request.readySent || request.roots.isEmpty()) return;
++        for (Boolean produced : request.roots.values()) if (!produced) return;
++        request.failureFlags |= failures(request);
++        if (request.failureFlags != 0) {
++            failLocal(request, request.failureFlags, "sync-chain-failed");
++            return;
++        }
++        request.readySent = true;
++        if (!send(request.receiver, FRAME_BUFFER_READY, progress(request))) {
++            failLocal(request, FAILURE_DISCONNECTED, "buffer-ready-delivery-failed");
++        }
++    }
++
++    private static void decide(Request request, int decision, Bundle current) {
++        if (current == null || current.getLong(REQUEST) != request.id
++                || current.getInt(PROTOCOL) != VERSION) {
++            failLocal(request, FAILURE_PROTOCOL, "invalid-decision");
++            return;
++        }
++        if (request.connection == sConnection) confirm(current);
++        if (request.released) {
++            // A late decision never resubmits the buffer or the old setter transaction.
++            if (request.committed) applyAll();
++            return;
++        }
++        final Bundle latest = STATES.get(request.displayId);
++        if (decision != DECISION_COMMIT || !request.readySent || latest == null
++                || latest.getLong(REVISION) != current.getLong(REVISION)
++                || owned(latest) != request.desiredOwned || request.connection != sConnection) {
++            request.failureFlags |= FAILURE_STALE;
++        }
++        request.failureFlags |= current.getInt(FAILURE_FLAGS);
++        release(request);
++    }
++
++    private static void restoreConfirmed(Request request) {
++        if (request.connection != sConnection) return;
++        try {
++            if (sRemote != null) confirm(sRemote.getState(request.displayId));
++        } catch (RemoteException e) {
++            request.failureFlags |= FAILURE_DISCONNECTED;
++        }
++        final Bundle state = CONFIRMED.get(request.displayId);
++        if (state == null) STATES.remove(request.displayId);
++        else STATES.put(request.displayId, new Bundle(state));
++    }
++    private static void failLocal(Request request, int failure, String reason) {
++        if (request.committed) return;
++        request.failureFlags |= failure;
++        if (!request.released) {
++            restoreConfirmed(request);
++            final Bundle data = progress(request);
++            data.putString(REASON, reason);
++            send(request.receiver, FRAME_FAILED, data);
++            release(request);
++        }
++    }
++
++    private static int failures(Request request) {
++        int flags = request.group.getSyncFailureFlags() | request.gate.getSyncFailureFlags();
++        if (!request.released && (request.group.isComplete() || request.gate.isComplete())) {
++            flags |= FAILURE_ROOT;
++        }
++        for (SurfaceSyncGroup root : request.roots.keySet()) {
++            flags |= root.getSyncFailureFlags();
++            if (!root.hasSyncBuffer()) flags |= FAILURE_ROOT;
++        }
++        return flags;
++    }
++
++    /** Drain responsibility never leaves the default SSG/WMS chain, including late buffers. */
++    private static void release(Request request) {
++        if (request.released) return;
++        request.failureFlags |= failures(request);
++        request.released = true;
++        MAIN_EXECUTOR.getHandler().removeCallbacks(request.watchdog);
++        final Bundle latest = STATES.get(request.displayId);
++        request.releaseRevision = latest == null ? -1L : latest.getLong(REVISION);
++        // Preserve setup/remove/EarlyWakeup operations already in writes, then overwrite native
++        // blur/opacity with CURRENT state. Never independently apply a stale desired blur.
++        applyDisplay(request.displayId, request.writes);
++        request.writes.addTransactionCommittedListener(MAIN_EXECUTOR,
++                () -> onCommitted(request));
++        request.group.addTransaction(request.writes);
++        request.writes.close(); // owned SETTER object, emptied by merge/apply; never an SSG object
++        request.gate.markSyncReady();
++    }
++    private static void onCommitted(Request request) {
++        if (request.committed) return;
++        request.committed = true;
++        request.failureFlags |= failures(request);
++        final Bundle latest = STATES.get(request.displayId);
++        if (request.connection != sConnection || latest == null
++                || latest.getLong(REVISION) != request.releaseRevision) {
++            request.failureFlags |= FAILURE_SUPERSEDED;
++        }
++        final Bundle result = progress(request);
++        result.putLong(REVISION, request.releaseRevision);
++        send(request.receiver, FRAME_COMMITTED, result);
++        if (REQUESTS.get(request.displayId) == request) {
++            REQUESTS.remove(request.displayId);
++            // Apply fresh logical values only after the old frame's committed safeguard released.
++            applyAll();
++            for (Binding binding : BINDINGS) {
++                if (binding.displayId == request.displayId) binding.root.invalidate();
++            }
++        }
++        for (Runnable cleanup : request.afterCommit) cleanup.run();
++        request.afterCommit.clear();
++        Log.i(TAG, "frame request=" + request.id + " revision=" + request.releaseRevision
++                + " flags=" + request.failureFlags + " roots=" + request.roots.size()
++                + " frames=" + java.util.Arrays.toString(result.getLongArray(ROOT_FRAMES)));
++    }
++
++    private static Bundle envelope(Bundle state, int flags) {
++        final Bundle data = new Bundle();
++        data.putInt(PROTOCOL, VERSION);
++        data.putLong(REQUEST, state.getLong(REQUEST));
++        data.putInt(DISPLAY, state.getInt(DISPLAY));
++        data.putInt(FAILURE_FLAGS, flags);
++        return data;
++    }
++    private static Bundle progress(Request request) {
++        final Bundle data = new Bundle();
++        data.putInt(PROTOCOL, VERSION);
++        data.putLong(REQUEST, request.id);
++        data.putInt(DISPLAY, request.displayId);
++        data.putInt(FAILURE_FLAGS, request.failureFlags);
++        data.putInt(ROOT_COUNT, request.roots.size());
++        final long[] frames = new long[request.roots.size()];
++        int index = 0;
++        for (SurfaceSyncGroup root : request.roots.keySet()) {
++            frames[index++] = root.getSyncBufferFrameNumber();
++        }
++        data.putLongArray(ROOT_FRAMES, frames);
++        return data;
++    }
++    private static boolean send(IResultReceiver receiver, int code, Bundle data) {
++        try { receiver.send(code, data); return true; }
++        catch (RemoteException e) {
++            Log.w(TAG, "Backdrop protocol delivery failed code=" + code, e);
++            return false;
++        }
++    }
++}
+diff --git a/quickstep/src/com/android/quickstep/views/DesktopTaskContentView.kt b/quickstep/src/com/android/quickstep/views/DesktopTaskContentView.kt
+index 4d179f5..f819a1c 100644
+--- a/quickstep/src/com/android/quickstep/views/DesktopTaskContentView.kt
++++ b/quickstep/src/com/android/quickstep/views/DesktopTaskContentView.kt
+@@ -17,12 +17,16 @@
+ package com.android.quickstep.views
+ 
+ import android.content.Context
++import android.graphics.Canvas
+ import android.graphics.Outline
++import android.graphics.Paint
+ import android.graphics.Rect
++import android.graphics.RectF
+ import android.util.AttributeSet
+ import android.view.View
+ import android.view.ViewOutlineProvider
+ import android.widget.FrameLayout
++import com.android.launcher3.R
+ 
+ class DesktopTaskContentView
+ @JvmOverloads
+@@ -34,6 +38,12 @@ constructor(context: Context, attrs: AttributeSet? = null) : FrameLayout(context
+         }
+ 
+     private val bounds = Rect()
++    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        color = context.getColor(R.color.materialColorOutline)
++        style = Paint.Style.STROKE
++        strokeWidth = resources.displayMetrics.density
++    }
++    private val borderBounds = RectF()
+ 
+     init {
+         clipToOutline = true
+@@ -51,4 +61,12 @@ constructor(context: Context, attrs: AttributeSet? = null) : FrameLayout(context
+         bounds.set(0, 0, w, h)
+         invalidateOutline()
+     }
++
++    override fun dispatchDraw(canvas: Canvas) {
++        super.dispatchDraw(canvas)
++        val halfStroke = borderPaint.strokeWidth / 2f
++        borderBounds.set(halfStroke, halfStroke, width - halfStroke, height - halfStroke)
++        val radius = (cornerRadius - halfStroke).coerceAtLeast(0f)
++        canvas.drawRoundRect(borderBounds, radius, radius, borderPaint)
++    }
+ }
+diff --git a/quickstep/src/com/android/quickstep/views/DesktopTaskView.kt b/quickstep/src/com/android/quickstep/views/DesktopTaskView.kt
+index e501435..3c442fd 100644
+--- a/quickstep/src/com/android/quickstep/views/DesktopTaskView.kt
++++ b/quickstep/src/com/android/quickstep/views/DesktopTaskView.kt
+@@ -19,8 +19,10 @@ import android.animation.Animator
+ import android.animation.AnimatorListenerAdapter
+ import android.animation.ObjectAnimator
+ import android.annotation.SuppressLint
++import android.app.WallpaperManager
+ import android.content.Context
+ import android.content.res.Configuration
++import android.graphics.drawable.Drawable
+ import android.graphics.Matrix
+ import android.graphics.PointF
+ import android.graphics.Rect
+@@ -107,6 +109,7 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
+     private lateinit var iconTouchDelegate: TransformingTouchDelegate
+     private lateinit var contentView: DesktopTaskContentView
+     private lateinit var backgroundView: View
++    private var desktopWallpaper: Drawable? = null
+ 
+     /**
+      * Controls the gradual transition from the default positions to the organized non-overlapping
+@@ -155,12 +158,32 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
+             findViewById<DesktopTaskContentView>(R.id.desktop_content).apply {
+                 cornerRadius = contentViewFullscreenParams.currentCornerRadius
+                 backgroundView = findViewById(R.id.background)
+-                backgroundView.setBackgroundColor(
+-                    resources.getColor(android.R.color.system_neutral2_300, context.theme)
+-                )
++                updateDesktopBackground()
+             }
+     }
+ 
++    /**
++     * TB323FU (uifix2): the desktop tile used to be a flat system_neutral2_300 card, which read
++     * as a blue-purple page next to the real desktop. Render the actual desktop wallpaper behind
++     * the windows so the tile is a miniature of what tapping it opens.
++     */
++    private fun updateDesktopBackground() {
++        if (!::backgroundView.isInitialized) return
++        if (desktopWallpaper == null) {
++            desktopWallpaper = try {
++                WallpaperManager.getInstance(context).getDrawable()
++            } catch (t: Throwable) {
++                null
++            }
++        }
++        val wallpaper = desktopWallpaper
++        if (wallpaper != null) {
++            backgroundView.background = wallpaper
++        } else {
++            backgroundView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
++        }
++    }
++
+     private fun positionTaskWindows(updateLayout: Boolean = false) {
+         if (taskContainers.isEmpty()) {
+             return
+@@ -335,6 +358,7 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
+         taskOverlayFactory: TaskOverlayFactory,
+     ) {
+         this.groupTask = desktopTask
++        updateDesktopBackground()
+         // Minimized tasks are shown in Overview when exploded view is enabled.
+         val tasks = desktopTask.tasks
+         if (DEBUG) {
+@@ -496,8 +520,8 @@ class DesktopTaskView @JvmOverloads constructor(context: Context, attrs: Attribu
+     override fun getContainerForIconView(appChip: IconAppChipView) = null
+ 
+     override fun onFullscreenProgressChanged(fullscreenProgress: Float) {
++        super.onFullscreenProgressChanged(fullscreenProgress)
+         backgroundView.alpha = 1 - fullscreenProgress
+-        updateSettledProgressFullscreen(fullscreenProgress)
+     }
+ 
+     override fun updateFullscreenParams() {
+diff --git a/quickstep/src/com/android/quickstep/views/RecentsView.java b/quickstep/src/com/android/quickstep/views/RecentsView.java
+index 4ca0a11..9cf6326 100644
+--- a/quickstep/src/com/android/quickstep/views/RecentsView.java
++++ b/quickstep/src/com/android/quickstep/views/RecentsView.java
+@@ -2134,6 +2134,7 @@ public abstract class RecentsView<
+ 
+     @Override
+     public void setInsets(Rect insets) {
++        final boolean insetsChanged = !mInsets.equals(insets);
+         mInsets.set(insets);
+ 
+         // Update DeviceProfile dependant state.
+@@ -2152,6 +2153,11 @@ public abstract class RecentsView<
+         // Update RecentsView and TaskView's DeviceProfile dependent layout.
+         updateOrientationHandler();
+         mActionsView.updateDimension(dp, mLastComputedTaskSize);
++        if (insetsChanged && !mLastComputedTaskSize.isEmpty()) {
++            // Dock/system-bar insets may change before the next gesture/configuration callback.
++            // Recompute task bounds now so scale-compensated corner radii use this frame.
++            updateSizeAndPadding();
++        }
+     }
+ 
+     private void updateOrientationHandler() {
+diff --git a/quickstep/src/com/android/quickstep/views/TaskView.kt b/quickstep/src/com/android/quickstep/views/TaskView.kt
+index f530ac8..8d0d1d2 100644
+--- a/quickstep/src/com/android/quickstep/views/TaskView.kt
++++ b/quickstep/src/com/android/quickstep/views/TaskView.kt
+@@ -596,6 +596,7 @@ constructor(
+     override fun onConfigurationChanged(p0: Configuration?) {
+         super.onConfigurationChanged(p0)
+         thumbnailFullscreenParams.updateCornerRadius(context)
++        applyScale()
+     }
+ 
+     @VisibleForTesting(otherwise = VisibleForTesting.PROTECTED)
+@@ -1223,6 +1224,9 @@ constructor(
+             height = expectedHeight
+         }
+         updateThumbnailSize()
++        // TB323FU (uifix2): Dock show/hide changes the available task size; recompute the
++        // scale-compensated corner radius immediately so the card does not visibly snap.
++        applyScale()
+     }
+ 
+     protected open fun updateThumbnailSize() {
+diff --git a/quickstep/src/com/android/quickstep/window/RecentsWindowManager.kt b/quickstep/src/com/android/quickstep/window/RecentsWindowManager.kt
+index 0321ef8..15b0aba 100644
+--- a/quickstep/src/com/android/quickstep/window/RecentsWindowManager.kt
++++ b/quickstep/src/com/android/quickstep/window/RecentsWindowManager.kt
+@@ -376,6 +376,7 @@ constructor(
+             actionsView = it.findViewById(R.id.overview_actions_view)
+             val emptyRecentsMessageView =
+                 it.findViewById<ViewGroup?>(R.id.empty_recents_message_view)
++            val surfaceTransactionApplier = SurfaceTransactionApplier(rootView)
+             recentsView =
+                 (it.findViewById<ViewStub>(R.id.overview_panel)
+                         .apply { layoutResource = R.layout.fallback_window_recents_view }
+@@ -390,7 +391,7 @@ constructor(
+                                 iApplicationThread,
+                                 depthController,
+                             ),
+-                            SurfaceTransactionApplier(rootView),
++                            surfaceTransactionApplier,
+                             emptyRecentsMessageView,
+                         )
+                     }
+@@ -400,6 +401,9 @@ constructor(
+             }
+             scrimView = it.findViewById(R.id.scrim_view)
+             dragLayer = it.findViewById(R.id.drag_layer)
++            // Match QuickstepLauncher/RecentsActivity: bind only after inflated views exist,
++            // and share the same RenderThread applier as the RecentsView.
++            depthController?.setSurfaceTransactionApplier(surfaceTransactionApplier)
+ 
+             it.systemUiVisibility =
+                 (View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+diff --git a/res/color/cell_layout_bg_color.xml b/res/color/cell_layout_bg_color.xml
+index a33a0c3..7da6776 100644
+--- a/res/color/cell_layout_bg_color.xml
++++ b/res/color/cell_layout_bg_color.xml
+@@ -1,5 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <selector xmlns:android="http://schemas.android.com/apk/res/android">
+-    <item android:alpha="0.35"
+-        android:color="?attr/workspaceSurfaceColor"/>
++    <!-- TB323FU 2026-11-17 (user item 6): the workspace page used a 35% Material You accent
++         overlay (workspaceSurfaceColor = system_accent1_100, light blue on this device).
++         During the desktop -> recents transition the wallpaper surface can be absent and the
++         overlay showed as a "blue background page". The wallpaper itself is the desktop
++         background, so the page should be fully transparent. -->
++    <item android:color="@android:color/transparent"/>
+ </selector>
+\ No newline at end of file
+diff --git a/res/values/config_tb323fu.xml b/res/values/config_tb323fu.xml
+new file mode 100644
+index 0000000..73fb7fb
+--- /dev/null
++++ b/res/values/config_tb323fu.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <!-- TB323FU req3b: false hides Recents "change aspect ratio" shortcut; true restores it. -->
++    <bool name="config_showAspectRatioSystemShortcut">true</bool>
++</resources>
+diff --git a/res/values/dimens.xml b/res/values/dimens.xml
+index 3080030..15fcfc9 100644
+--- a/res/values/dimens.xml
++++ b/res/values/dimens.xml
+@@ -467,7 +467,7 @@
+     <dimen name="bubblebar_hotseat_adjustment_threshold">0dp</dimen>
+ 
+     <!-- Size of the radius for the rounded corners of Persistent Taskbar. -->
+-    <dimen name="persistent_taskbar_corner_radius">16dp</dimen>
++    <dimen name="persistent_taskbar_corner_radius">20dp</dimen>
+ 
+     <!-- Base Swipe Detector, speed in dp/s -->
+     <dimen name="base_swift_detector_fling_release_velocity">1dp</dimen>
+diff --git a/res/values/styles.xml b/res/values/styles.xml
+index aaea321..7f9d9ac 100644
+--- a/res/values/styles.xml
++++ b/res/values/styles.xml
+@@ -86,7 +86,7 @@
+         <item name="overviewScrimColorFallback">@color/overview_scrim</item>
+         <item name="overviewScrimForegroundPrimaryBlur">@color/overview_scrim_foreground_primary</item>
+         <item name="overviewScrimForegroundSecondaryBlur">@color/overview_scrim_foreground_secondary</item>
+-        <item name="overviewScrimColorBlur">#80FFFFFF</item>
++        <item name="overviewScrimColorBlur">#40000000</item>
+         <item name="preloadIconAccentColor">@color/preload_icon_accent_color_light</item>
+         <item name="preloadIconBackgroundColor">@color/preload_icon_background_color_light</item>
+         <item name="android:windowTranslucentStatus">false</item>
+diff --git a/src/com/android/launcher3/views/ScrimView.java b/src/com/android/launcher3/views/ScrimView.java
+index ea87e18..89a2af8 100644
+--- a/src/com/android/launcher3/views/ScrimView.java
++++ b/src/com/android/launcher3/views/ScrimView.java
+@@ -44,6 +44,15 @@ public class ScrimView extends View implements Insettable {
+     private SystemUiController mSystemUiController;
+     private ScrimDrawingController mDrawingController;
+     private int mBackgroundColor;
++    private boolean mWallpaperBackdropSuppressed;
++
++    public void setWallpaperBackdropSuppressed(boolean suppressed) {
++        if (mWallpaperBackdropSuppressed == suppressed) return;
++        mWallpaperBackdropSuppressed = suppressed;
++        super.setBackgroundColor(suppressed ? Color.TRANSPARENT : mBackgroundColor);
++        dispatchVisibilityListenersIfNeeded();
++        invalidate();
++    }
+     private boolean mIsVisible = true;
+     private boolean mLastDispatchedOpaqueness;
+     private float mHeaderScale = 1f;
+@@ -73,7 +82,7 @@ public class ScrimView extends View implements Insettable {
+         mBackgroundColor = color;
+         updateSysUiColors();
+         dispatchVisibilityListenersIfNeeded();
+-        super.setBackgroundColor(color);
++        super.setBackgroundColor(mWallpaperBackdropSuppressed ? Color.TRANSPARENT : color);
+     }
+ 
+     public int getBackgroundColor() {
+@@ -88,7 +97,8 @@ public class ScrimView extends View implements Insettable {
+     }
+ 
+     public boolean isFullyOpaque() {
+-        return mIsVisible && getAlpha() == 1 && Color.alpha(mBackgroundColor) == 255;
++        return !mWallpaperBackdropSuppressed && mIsVisible && getAlpha() == 1
++                && Color.alpha(mBackgroundColor) == 255;
+     }
+ 
+     @Override
+@@ -197,7 +207,7 @@ public class ScrimView extends View implements Insettable {
+     public ScrimColors getScrimColors() {
+         int backgroundColor;
+         if (getBackground() instanceof ColorDrawable colorDrawable) {
+-            backgroundColor = colorDrawable.getColor();
++            backgroundColor = mBackgroundColor;
+         } else {
+             backgroundColor = Color.TRANSPARENT;
+         }

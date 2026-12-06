@@ -1,0 +1,320 @@
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java b/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java
+index de87350..df61598 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdateInstaller.java
+@@ -4,6 +4,20 @@
+  */
+ package org.lineageos.updater.controller;
+ 
++import android.os.Build;
++import android.os.IBinder;
++import android.os.IRecoverySystem;
++import android.os.RecoverySystem;
++import android.os.ServiceManager;
++import android.os.SystemProperties;
++import org.lineageos.updater.util.OtaMetadataParser;
++import java.nio.file.LinkOption;
++import java.nio.file.attribute.BasicFileAttributes;
++import java.time.LocalDate;
++import java.time.format.DateTimeFormatter;
++import java.time.format.ResolverStyle;
++import java.util.Locale;
++import java.util.Objects;
+ import android.content.Context;
+ import android.content.SharedPreferences;
+ import android.util.Log;
+@@ -65,6 +79,10 @@ class UpdateInstaller {
+         }
+ 
+         Update update = mUpdaterController.getUpdate(downloadId);
++        if (Tb323fuRecoveryBridge.isEnabled()) {
++            installDirectToRecovery(update);
++            return;
++        }
+         SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(mContext);
+         long buildTimestamp = DeviceInfoUtils.getBuildDateTimestamp();
+         long lastBuildTimestamp = preferences.getLong(Constants.PREF_INSTALL_OLD_TIMESTAMP,
+@@ -87,6 +105,75 @@ class UpdateInstaller {
+         }
+     }
+ 
++    private synchronized void installDirectToRecovery(Update update) {
++        // Publish state before starting the worker. Verification can take minutes.
++        String id = update.getDownloadId();
++        sInstallingUpdate = id;
++        mCanCancel = false;
++        mUpdaterController.setUpdate(id, update.withStatus(UpdateStatus.INSTALLING));
++        mUpdaterController.notifyUpdateChange(id);
++        mPrepareUpdateThread = new Thread(() -> {
++            SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(mContext);
++            String[] keys = {
++                    Constants.PREF_INSTALL_OLD_TIMESTAMP, Constants.PREF_INSTALL_NEW_TIMESTAMP,
++                    Constants.PREF_INSTALL_PACKAGE_PATH, Constants.PREF_INSTALL_AGAIN,
++                    Constants.PREF_INSTALL_NOTIFIED
++            };
++            java.util.Map<String, ?> oldPreferences = preferences.getAll();
++            boolean wrotePreferences = false;
++            try {
++                File verified = Tb323fuRecoveryBridge.verify(mContext, update.getFile());
++                long buildTimestamp = DeviceInfoUtils.getBuildDateTimestamp();
++                long lastBuildTimestamp = preferences.getLong(
++                        Constants.PREF_INSTALL_OLD_TIMESTAMP, buildTimestamp);
++                // Commit before reboot so the normal boot receiver sees the handoff.
++                wrotePreferences = true;
++                if (!preferences.edit()
++                        .putLong(Constants.PREF_INSTALL_OLD_TIMESTAMP, buildTimestamp)
++                        .putLong(Constants.PREF_INSTALL_NEW_TIMESTAMP, update.getTimestamp())
++                        .putString(Constants.PREF_INSTALL_PACKAGE_PATH, verified.getPath())
++                        .putBoolean(Constants.PREF_INSTALL_AGAIN,
++                                buildTimestamp == lastBuildTimestamp)
++                        .putBoolean(Constants.PREF_INSTALL_NOTIFIED, false)
++                        .commit()) {
++                    throw new IOException("Could not persist recovery handoff");
++                }
++                Tb323fuRecoveryBridge.reboot(verified);
++            } catch (Exception e) {
++                Log.e(TAG, "Direct recovery handoff failed", e);
++                if (wrotePreferences) {
++                    SharedPreferences.Editor restore = preferences.edit();
++                    for (String key : keys) {
++                        Object value = oldPreferences.get(key);
++                        if (value instanceof Long) {
++                            restore.putLong(key, (Long) value);
++                        } else if (value instanceof Boolean) {
++                            restore.putBoolean(key, (Boolean) value);
++                        } else if (value instanceof String) {
++                            restore.putString(key, (String) value);
++                        } else {
++                            restore.remove(key);
++                        }
++                    }
++                    if (!restore.commit()) {
++                        Log.e(TAG, "Could not restore failed handoff preferences");
++                    }
++                }
++                mUpdaterController.setUpdate(id, mUpdaterController.getUpdate(id)
++                        .withStatus(UpdateStatus.INSTALLATION_FAILED));
++            } finally {
++                synchronized (UpdateInstaller.this) {
++                    mPrepareUpdateThread = null;
++                    sInstallingUpdate = null;
++                    mCanCancel = false;
++                }
++                mUpdaterController.notifyUpdateChange(id);
++            }
++        }, "tb323fu-recovery-handoff");
++        mPrepareUpdateThread.start();
++    }
++
++
+     private void installPackage(File update, String downloadId) {
+         try {
+             android.os.RecoverySystem.installPackage(mContext, update);
+@@ -162,3 +249,117 @@ class UpdateInstaller {
+         mPrepareUpdateThread.interrupt();
+     }
+ }
++
++/** Project-specific handoff to the paired, data-decrypting OrangeFox recovery. */
++final class Tb323fuRecoveryBridge {
++    private static final String DIRECTORY = "/data/lineageos_updates";
++    private static final String PACKAGE = DIRECTORY + "/localUpdate.zip";
++
++    private Tb323fuRecoveryBridge() {}
++
++    static boolean isEnabled() {
++        // Scope: this port only, with a date-stamped release identity present. Pinning one
++        // literal release string silently disabled the bridge on every later release
++        // (20261117/20261118) although the handoff protocol had not changed.
++        final String release = SystemProperties.get("ro.tb323fu.release", "");
++        return "TB323FU".equals(Build.DEVICE)
++                && release.length() == 8
++                && release.startsWith("20")
++                && release.chars().allMatch(c -> c >= '0' && c <= '9');
++    }
++
++    // This route is used only from the non-A/B installer. Never call processPackage/uncrypt.
++    static File verify(Context context, File file) throws Exception {
++        if (!isEnabled() || Build.VERSION.SDK_INT != 37) {
++            throw new IOException("Direct recovery handoff is unavailable on this build");
++        }
++        rejectCommandCharacters(file.getPath());
++        File canonical = file.getCanonicalFile();
++        String path = canonical.getPath();
++        rejectCommandCharacters(path);
++        if (!DIRECTORY.equals(Utils.getDownloadPath(context).getCanonicalPath())
++                || !path.startsWith(DIRECTORY + "/") || !PACKAGE.equals(path)
++                || !file.getAbsolutePath().equals(path)) {
++            throw new IOException("Direct recovery requires the canonical local import path");
++        }
++        BasicFileAttributes before = attributes(canonical);
++        if (!before.isRegularFile() || before.size() == 0) {
++            throw new IOException("Local update is not a nonempty regular file");
++        }
++
++        // null certs deliberately uses /system/etc/security/otacerts.zip.
++        // The ZIP-embedded certificate is never a trust anchor.
++        RecoverySystem.verifyPackage(canonical, null, null);
++        OtaMetadataParser metadata = new OtaMetadataParser(canonical);
++        if (metadata.isABUpdate() || metadata.isWipe() || metadata.isDowngrade()
++                || metadata.isSplDowngrade()
++                || !onlyTb323fu(metadata.getPreDevices())
++                || !onlyTb323fu(metadata.getPostDevices())
++                || metadata.getSdkLevel() != 37) {
++            throw new IOException("Package is not a preserving TB323FU SDK37 BLOCK update");
++        }
++        long currentTimestamp = DeviceInfoUtils.getBuildDateTimestamp();
++        if (currentTimestamp <= 0 || metadata.getTimestamp() < currentTimestamp) {
++            throw new IOException("Package build date is missing or older than this build");
++        }
++        LocalDate currentSpl = parseSpl(Build.VERSION.SECURITY_PATCH);
++        if (parseSpl(metadata.getSecurityPatchLevel()).isBefore(currentSpl)) {
++            throw new IOException("Package security patch level would downgrade this build");
++        }
++        BasicFileAttributes after = attributes(canonical);
++        if (!after.isRegularFile() || before.size() != after.size()
++                || !before.lastModifiedTime().equals(after.lastModifiedTime())
++                || !Objects.equals(before.fileKey(), after.fileKey())
++                || !PACKAGE.equals(file.getCanonicalPath())) {
++            throw new IOException("Local update changed during verification");
++        }
++        return canonical;
++    }
++
++    static void reboot(File verifiedFile) throws Exception {
++        // Only accept the validated fixed path. Do not fall back to uncrypt on failure.
++        String path = verifiedFile.getCanonicalPath();
++        rejectCommandCharacters(path);
++        if (!isEnabled() || !PACKAGE.equals(path)) {
++            throw new IOException("Invalid direct recovery handoff path");
++        }
++        String locale = Locale.getDefault().toLanguageTag();
++        rejectCommandCharacters(locale);
++        IBinder binder = ServiceManager.getService(Context.RECOVERY_SERVICE);
++        if (binder == null) {
++            throw new IOException("Recovery service is unavailable");
++        }
++        IRecoverySystem recovery = IRecoverySystem.Stub.asInterface(binder);
++        recovery.rebootRecoveryWithCommand("--update_package=" + path
++                + "\n--locale=" + locale + "\n");
++        // Service can return silently when setupBcb fails. A completed reboot never returns.
++        throw new IOException("Recovery reboot returned without rebooting");
++    }
++
++    private static BasicFileAttributes attributes(File file) throws IOException {
++        return Files.readAttributes(file.toPath(), BasicFileAttributes.class,
++                LinkOption.NOFOLLOW_LINKS);
++    }
++
++    private static boolean onlyTb323fu(String[] devices) {
++        return devices != null && devices.length == 1 && "TB323FU".equals(devices[0]);
++    }
++
++    private static LocalDate parseSpl(String value) throws IOException {
++        if (value == null || !value.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) {
++            throw new IOException("Missing or malformed security patch level");
++        }
++        try {
++            return LocalDate.parse(value, DateTimeFormatter.ofPattern("uuuu-MM-dd")
++                    .withResolverStyle(ResolverStyle.STRICT));
++        } catch (java.time.DateTimeException e) {
++            throw new IOException("Invalid security patch level", e);
++        }
++    }
++
++    private static void rejectCommandCharacters(String value) throws IOException {
++        if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0 || value.indexOf('\0') >= 0) {
++            throw new IOException("Invalid recovery command argument");
++        }
++    }
++}
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+index 58eb810..f49159e 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+@@ -13,6 +13,7 @@ import android.content.Intent;
+ import android.content.IntentFilter;
+ import android.content.pm.ServiceInfo;
+ import android.os.Binder;
++import android.os.Build;
+ import android.os.Bundle;
+ import android.os.IBinder;
+ import android.os.ServiceSpecificException;
+@@ -28,6 +29,7 @@ import org.lineageos.updater.UpdatesActivity;
+ import org.lineageos.updater.data.Update;
+ import org.lineageos.updater.data.UpdateStatus;
+ import org.lineageos.updater.data.UserPreferencesRepository;
++import org.lineageos.updater.deviceinfo.DeviceInfoUtils;
+ import org.lineageos.updater.misc.Utils;
+ import org.lineageos.updater.notifications.NotificationHelper;
+ import org.lineageos.updater.util.InstallUtils;
+@@ -59,6 +61,11 @@ public class UpdaterService extends Service {
+ 
+     private static final int NOTIFICATION_ID = 10;
+ 
++    private static boolean isRecoveryOnlyDevice() {
++        return "TB323FU".equalsIgnoreCase(Build.DEVICE)
++                || "TB323FU".equalsIgnoreCase(DeviceInfoUtils.getDevice());
++    }
++
+     private final IBinder mBinder = new LocalBinder();
+     private boolean mHasClients;
+ 
+@@ -200,6 +207,9 @@ public class UpdaterService extends Service {
+             }
+             try {
+                 if (canStreamUpdate || new OtaMetadataParser(update.getFile()).isABUpdate()) {
++                    if (isRecoveryOnlyDevice()) {
++                        throw new IOException("TB323FU only supports Recovery OTA in this build");
++                    }
+                     ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
+                             mUpdaterController, mUserPreferencesRepository);
+                     if (canStreamUpdate) {
+@@ -237,7 +247,9 @@ public class UpdaterService extends Service {
+                 installer.suspend();
+             }
+         } else if (ACTION_INSTALL_RESUME.equals(intent.getAction())) {
+-            if (ABUpdateInstaller.isInstallingUpdateSuspended(this)) {
++            if (isRecoveryOnlyDevice()) {
++                Log.w(TAG, "A/B installation cannot resume on a Recovery-only device");
++            } else if (ABUpdateInstaller.isInstallingUpdateSuspended(this)) {
+                 ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
+                         mUpdaterController, mUserPreferencesRepository);
+                 installer.reconnect();
+diff --git a/app/src/main/java/org/lineageos/updater/util/OtaMetadataParser.kt b/app/src/main/java/org/lineageos/updater/util/OtaMetadataParser.kt
+index d31fb01..90306b6 100644
+--- a/app/src/main/java/org/lineageos/updater/util/OtaMetadataParser.kt
++++ b/app/src/main/java/org/lineageos/updater/util/OtaMetadataParser.kt
+@@ -15,9 +15,19 @@ class OtaMetadataParser @Throws(IOException::class) constructor(file: File) {
+     val securityPatchLevel: String
+     val timestamp: Long
+     val isABUpdate: Boolean
++    val preDevices: Array<String>
++    val postDevices: Array<String>
++    val isWipe: Boolean
++    val isDowngrade: Boolean
++    val isSplDowngrade: Boolean
+ 
+     init {
+         val metadata = ZipFile(file).use { readMetadata(it) }
++        preDevices = metadata.precondition?.device ?: emptyArray()
++        postDevices = metadata.postcondition?.device ?: emptyArray()
++        isWipe = metadata.wipe
++        isDowngrade = metadata.downgrade
++        isSplDowngrade = metadata.splDowngrade
+         isABUpdate = when (metadata.type) {
+             OtaMetadata.AB -> true
+             OtaMetadata.BLOCK -> false
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 435c066..673a26c 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -85,7 +85,7 @@
+     <string name="list_update_size">更新大小：<xliff:g id="size" example="1.34 GB">%1$s</xliff:g></string>
+     <string name="list_security_update">安全更新：<xliff:g id="date" example="Jan 2026">%1$s</xliff:g></string>
+     <string name="list_major_android_upgrade">重大 Android 升级</string>
+-    <string name="list_full_install">完整安装：可安全地覆盖安装到任何先前的版本</string>
++    <string name="list_full_install">完整安装：请确认机型和底包符合发布说明，安装器将校验兼容性</string>
+     <string name="list_major_upgrade_recovery_install"><xliff:g id="brand_name" example="LineageOS">%1$s</xliff:g>的主要版本更新必须手动安装。请参考您的设备指南以继续。</string>
+     <string name="list_downgrade_blocked">此构建比已安装的系统版本更旧，无法应用。</string>
+     <string name="list_download_progress_newer">已下载 <xliff:g id="filesize_without_unit" example="12.2">%1$s</xliff:g>，共 <xliff:g id="filesize_without_unit" example="310 MB">%2$s</xliff:g></string>

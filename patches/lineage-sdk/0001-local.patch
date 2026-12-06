@@ -1,0 +1,31 @@
+diff --git a/sdk/src/java/lineageos/providers/LineageSettings.java b/sdk/src/java/lineageos/providers/LineageSettings.java
+index 215cc7a..77309ff 100644
+--- a/sdk/src/java/lineageos/providers/LineageSettings.java
++++ b/sdk/src/java/lineageos/providers/LineageSettings.java
+@@ -2100,6 +2100,17 @@ public final class LineageSettings {
+         public static final Validator ENABLE_TASKBAR_VALIDATOR =
+                 sBooleanValidator;
+ 
++        /**
++         * User-selectable taskbar behavior (TB323FU):
++         * 0 = automatic (AOSP default: auto-hide in gesture navigation, pinned in desktop mode),
++         * 1 = pinned / always visible, 2 = auto-hide (transient, hidden inside apps).
++         */
++        public static final String TASKBAR_MODE = "taskbar_mode";
++
++        /** @hide */
++        public static final Validator TASKBAR_MODE_VALIDATOR =
++                sNonNegativeIntegerValidator;
++
+         /**
+          * I can haz more bukkits
+          * @hide
+@@ -2277,6 +2288,8 @@ public final class LineageSettings {
+                     CLICK_PARTIAL_SCREENSHOT_VALIDATOR);
+             VALIDATORS.put(ENABLE_TASKBAR,
+                     ENABLE_TASKBAR_VALIDATOR);
++            VALIDATORS.put(TASKBAR_MODE,
++                    TASKBAR_MODE_VALIDATOR);
+             VALIDATORS.put(__MAGICAL_TEST_PASSING_ENABLER,
+                     __MAGICAL_TEST_PASSING_ENABLER_VALIDATOR);
+         };

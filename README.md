@@ -25,7 +25,16 @@ License: Apache-2.0（自有脚本与文档）；`patches/` 中的上游文件�
 > 这是 **UNOFFICIAL** 移植，不是 LineageOS 官方设备；当前不满足官方 charter
 > （SELinux permissive、dm-verity off、test-keys 等），请勿按"稳定官方版"预期使用。
 
-## 2. 这套系统改了什么（补丁集）
+## 2. 下载（Release）
+
+- **v1.0（20261201，真机已验证）**：
+  https://github.com/UGY1412/TB323FU-lineageos-build/releases/tag/v1.0
+  整包 2,696,980,773 B，sha256 `d286565a779fa73dedceff3dc8cc8b4f6e5fdaba2c611208c268584cc2416256`。
+  GitHub 单附件上限 2 GiB，已拆成 `.part1`（1.90 GB）+ `.part2`（0.797 GB）；
+  连同 `SHA256SUMS.txt`、`join.sh` / `join.ps1` 一起下载，同目录执行 join 脚本即可。
+- 20261203 安装器修复包**未真机验收**，暂不发布。
+
+## 3. 这套系统改了什么（补丁集）
 
 | 项目 | 内容 |
 |---|---|
@@ -41,7 +50,7 @@ License: Apache-2.0（自有脚本与文档）；`patches/` 中的上游文件�
 补丁以 `patches/BASELINE.txt` 钉住的提交号为父生成；`scripts/10-apply-patches.sh` 会先
 `git apply --check` 再应用，失败即停。
 
-## 3. 快速开始
+## 4. 快速开始
 
 前置：Ubuntu 24.04（WSL2 可用）、≥16 核 / ≥32 GB RAM / ≥400 GB 空闲 SSD、`repo`、
 原厂 TB323FU 固件（用于提取 blobs 与 `boot.img`）。
@@ -76,7 +85,7 @@ KEYDIR=/path/to/your-keys bash tb323fu-build/scripts/40-package.sh
 bash tb323fu-build/scripts/50-verify.sh release/lineage-24.0-*-UNOFFICIAL-TB323FU.zip
 ```
 
-## 4. 关键约束（不遵守会浪费数小时或变砖）
+## 5. 关键约束（不遵守会浪费数小时或变砖）
 
 - **`m -j6`**：`-j12/-j18` 会让 4 个 metalava JVM（各 ~3 GB）互相挤爆（exit 137 + 20 min stall）。
 - **只刷 `_b`**：本设备 A 槽是原厂旧链、无本项目逻辑分区；安装器固定写 `_b`，装完切回 B。
@@ -87,7 +96,7 @@ bash tb323fu-build/scripts/50-verify.sh release/lineage-24.0-*-UNOFFICIAL-TB323F
 - 大文件只在 WSL ext4 上打包/签名，最后 `cp` 一次到 Windows 盘（9p 小 I/O 慢 8–13 倍）。
 - 不要用 PowerShell 改中文文档（PS5.1 会按 GBK 读 UTF-8 → 双重编码）；用 `edit`/Python UTF-8。
 
-## 5. 合规边界（必读）
+## 6. 合规边界（必读）
 
 - **仓库零二进制**：不含原厂 `Image`、`dtbo.img`、blobs、APK、镜像。
 - 原厂内核/模块是 **GPLv2** 二进制，blobs 与 `GameHub`/`Via` 是**联想专有**；
@@ -98,14 +107,14 @@ bash tb323fu-build/scripts/50-verify.sh release/lineage-24.0-*-UNOFFICIAL-TB323F
 - 签名：本项目不发布私钥。用自己的 `release.x509.pem`/`release.pk8`（testkey 或自签均可），
   并同步改设备树 `keys/release.x509.pem` 与 `device.mk` 的 otacerts 双变量，否则 OTA 校验会失败。
 
-## 6. 链接
+## 7. 链接
 
 - 设备树 + 12 篇根因/刷写文档：`UGY1412/android_device_lenovo_TB323FU`
 - Recovery：`-orangefox`、`-aera`
 - 同设备 Linux 主线：`joonhoekim/tb323fu-linux`；Rust recovery：`kirklin/skyward`
 - 上游：LineageOS 24.0（Apache-2.0）、AOSP
 
-## 7. English summary
+## 8. English summary
 
 This repository is the reproducible build/flash/packaging companion to the
 TB323FU LineageOS 24 device tree. It carries the framework patch series
